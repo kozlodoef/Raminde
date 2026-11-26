@@ -3,7 +3,12 @@
 // Вынесено из App.jsx: это чистые данные и форматирование, не связанные
 // с React. Благодаря этому их можно покрыть тестами без рендера интерфейса.
 import { COLORS } from "./groups.js";
-import { pad } from "./calendar.js";
+import {
+  localDate,
+  pad,
+  hasPastOccurrence,
+  PAST_TIME_MESSAGE,
+} from "./calendar.js";
 import { editorPhrase } from "./home-editor.js";
 
 export const uid = () => crypto.randomUUID();
@@ -135,6 +140,70 @@ export function applyHourChoice(draft, clock, previous, now = new Date()) {
   return next;
 }
 
+/**
+ * Предупреждение о прошедшем времени, которое показывается прямо при вводе.
+ *
+ * Вынесено из App.jsx: это решение о данных, и его нужно проверять тестом.
+ * Раньше проверка смотрела только на отмеченные даты и потому молчала на
+ * самой частой фразе — «выйти в 13 часов»: дату не называли, значит список
+ * дат пуст, и предупреждения не было. Человек узнавал о проблеме только
+ * по нажатию «Готово», когда всё уже набрано.
+ *
+ * Если дата не выбрана и не названа, напоминание встанет на сегодня (так
+ * решает buildGroup). Поэтому проверяем именно то расписание, которое
+ * получится при сохранении: сегодняшний день плюс названное время.
+ *
+ * @param {object} current — текущий черновик
+ * @param {Date} [now] — текущий момент
+ * @returns {string} текст сообщения или пустая строка
+ */
+export function pastNotice(current, now = new Date()) {
+  const schedule = current?.schedule;
+  const times = (current?.times || schedule?.times || []).filter(Boolean);
+
+  // Разовый запуск («через два часа») и интервал хранят свой момент в самом
+  // расписании. Подставлять вместо него сегодняшний день нельзя: «через час»,
+  // сказанное в 23:30, сработает завтра, и предупреждение было бы ложным.
+  if (schedule?.kind === "once" || schedule?.kind === "interval")
+    return hasPastOccurrence(schedule, now.getTime()) ? PAST_TIME_MESSAGE : "";
+
+  // Повторяющееся правило («каждый понедельник в 9 утра»): у него есть будущие
+  // срабатывания, а hasPastOccurrence ругается только тогда, когда их не
+  // осталось. Часы берём из черновика: их могли поменять вручную.
+  if (schedule?.kind === "calendar")
+    return hasPastOccurrence(
+      times.length ? { ...schedule, times } : schedule,
+      now.getTime(),
+    )
+      ? PAST_TIME_MESSAGE
+      : "";
+
+  if (!times.length) return "";
+
+  // Дата не названа и не отмечена — напоминание встанет на сегодня (так решает
+  // buildGroup). Поэтому проверяем то расписание, которое получится при
+  // сохранении: сегодняшний день плюс названное время.
+  const dates = current?.selectedDates?.length
+    ? current.selectedDates
+    : current?.dates?.length
+      ? current.dates
+      : schedule?.dates?.length
+        ? schedule.dates
+        : [localDate(now)];
+
+  return hasPastOccurrence(
+    {
+      ...schedule,
+      kind: "dates",
+      dates,
+      times,
+      timezoneMode: schedule?.timezoneMode || "deviceLocal",
+    },
+    now.getTime(),
+  )
+    ? PAST_TIME_MESSAGE
+    : "";
+}
 
 /** Сдвиг месяца на step: «2026-11», -1 → «2026-10». */
 export function shiftMonth(m, step) {

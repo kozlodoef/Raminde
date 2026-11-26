@@ -34,12 +34,7 @@ import {
   requestAutostart,
   speakName,
 } from "./domain/repository.js";
-import {
-  localDate,
-  shortTime,
-  hasPastOccurrence,
-  PAST_TIME_MESSAGE,
-} from "./domain/calendar.js";
+import { localDate, shortTime } from "./domain/calendar.js";
 import {
   colorFor,
   buildGroup,
@@ -90,6 +85,7 @@ import {
   cachedDrafts,
   dateLabel,
   dateNote,
+  pastNotice as pastNoticeDraft,
   applyHourChoice,
   wantsTimeConfirm as wantsTimeConfirmDraft,
   shiftMonth,
@@ -515,25 +511,14 @@ export default function App() {
    * Сообщение, если выбранное время уже прошло.
    *
    * Проверяем и даты, и времена сразу: человек должен увидеть это при вводе,
-   * а не узнать при сохранении, когда всё уже набрано.
+   * а не узнать при сохранении, когда всё уже набрано. Когда дату не называли,
+   * напоминание встанет на сегодня — тогда проверяем сегодняшний день, иначе
+   * «выйти в 13 часов» в 14:20 проходило молча до нажатия «Готово».
    *
    * @param {object} current — текущий черновик
    * @returns {string} текст сообщения или пустая строка
    */
-  function pastNotice(current) {
-    const dates = current?.selectedDates?.length
-      ? current.selectedDates
-      : current?.dates || [];
-    const times = current?.times || current?.schedule?.times || [];
-    if (!dates.length || !times.length) return "";
-    const schedule = {
-      kind: "dates",
-      dates,
-      times,
-      timezoneMode: "deviceLocal",
-    };
-    return hasPastOccurrence(schedule, Date.now()) ? PAST_TIME_MESSAGE : "";
-  }
+  const pastNotice = (current) => pastNoticeDraft(current, new Date());
   function typePhrase(phrase) {
     setLive(phrase);
     setCreating(!!phrase.trim());
