@@ -72,7 +72,11 @@ export function parseEditor(phrase, current, now = new Date(), options = {}) {
   // сентября»), parseGroup не понимает — она уходила в текст, и
   // напоминание срабатывало сегодня. Разбираем её отдельно и, если
   // нашли, подставляем вместо сегодняшней даты.
-  const spoken = spokenDate(phrase, now);
+  //
+  // Но не тогда, когда дат уже несколько: «28 и 29 ноября», «завтра и
+  // послезавтра» разобраны списком, и подстановка одной даты стёрла бы
+  // вторую. Признак списка — больше одной даты в разборе.
+  const spoken = parsed.dates?.length > 1 ? null : spokenDate(phrase, now);
   if (spoken) {
     const alreadySame =
       parsed.dates && parsed.dates.length === 1 && parsed.dates[0] === spoken.date;
@@ -158,6 +162,14 @@ export function toggleEditorDate(current, date, options = {}) {
   const removing = selected.includes(date);
   if (!removing && maxDates !== null && selected.length >= maxDates)
     return { draft: current, blocked: true };
+  // Нажатие в календаре заменяет названную голосом дату, а не добавляется к
+  // ней: если человек сказал «завтра», а потом отметил 23-е, он передумал.
+  // Добавление оставило бы напоминание и на завтра, и на 23-е — то есть
+  // сработало бы в день, который человек уже отменил.
+  //
+  // Несколько дат сразу ставит разбор фразы (domain/date-list.js), поэтому
+  // «остальные добавьте по очереди» больше не требуется: «28 и 29 ноября»
+  // сохраняется на оба дня.
   const dates = removing
     ? selected.filter((d) => d !== date)
     : [...selected, date].sort();

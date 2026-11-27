@@ -11,6 +11,7 @@ import {
   PAST_TIME_MESSAGE,
 } from "./calendar.js";
 import { parseIntent, scoreConfidence, CONFIDENCE_THRESHOLD } from "./intent.js";
+import { collectDates, stripDatesFromText } from "./date-list.js";
 import {
   parseClockText,
   minutesAfterHour,
@@ -329,6 +330,34 @@ function parseTimeInfo(value, neighbours = "") {
  */
 export function parseGroup(phrase, selectedDates = [], now = new Date(), options = {}) {
   const dateSpeech = options.dates !== false;
+  // Несколько дат в одной фразе. Раньше такая фраза давала одну дату и вопрос
+  // в окне, а человеку предлагалось добавить остальные «по очереди кнопкой
+  // „Добавить“» — кнопки, которой в приложении давно нет. Когда даты названы
+  // прямо и недвусмысленно («28 и 29 ноября», «завтра и послезавтра»,
+  // «в пятницу и в субботу»), спрашивать не о чем: ставим все сразу.
+  //
+  // Слова дат вырезаются из фразы ДО разбора, иначе от перечисления в тексте
+  // напоминания оставались обрывки: «Позвонить маме завтра и», «Позвонить
+  // маме и в субботу». Вырезанные даты передаются дальше как отмеченные в
+  // календаре — для разбора это одно и то же: дата задана, речь её не
+  // переопределяет.
+  const dateList =
+    dateSpeech && !selectedDates.length ? collectDates(phrase, now) : [];
+  if (dateList.length > 1) {
+    const cleaned = stripDatesFromText(
+      phrase,
+      dateList.map((d) => d.match),
+    );
+    const dates = dateList.map((d) => d.date).sort();
+    // Пустой остаток значит, что во фразе были одни даты: разбирать нечего,
+    // но время из неё всё равно надо взять, поэтому очищаем аккуратно.
+    return parseGroup(cleaned || phrase, dates, now, {
+      ...options,
+      // Список дат уже разобран этим вызовом: повторно его не ищем, иначе
+      // рекурсия пойдёт по кругу.
+      dates: false,
+    });
+  }
   let normalized = phrase.replace(
       new RegExp(
         "в\\s+(" +
@@ -447,7 +476,7 @@ export function parseGroup(phrase, selectedDates = [], now = new Date(), options
   }
   if (ambiguous)
     parsed.issues.push(
-      "Разные события или расписания задайте по очереди кнопкой «Добавить»",
+      "Разные события или расписания задайте отдельными напоминаниями: одно напоминание — одно событие",
     );
   times = [...new Set(times)].sort();
   if (

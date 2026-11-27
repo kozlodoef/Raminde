@@ -36,7 +36,7 @@ Android-приложение голосовых напоминаний: React/Ca
 ```sh
 cd voice-reminder
 npm ci
-npm test                 # parser 56 + scheduler 23 + node --test 535
+npm test                 # parser 56 + scheduler 23 + node --test 558
 npm run build            # vite build → dist/
 npx cap sync android
 cd android && ./gradlew assembleDebug testDebugUnitTest lintDebug
@@ -50,7 +50,7 @@ cd android && ./gradlew assembleDebug testDebugUnitTest lintDebug
 powershell -ExecutionPolicy Bypass -File C:\Users\Z0Z\Documents\DEEPSEEK\tools\build-apk.ps1
 ```
 
-Проверенные на 26.11.2026 значения: `npm test` — 535 unit + 56 parser + 23
+Проверенные на 27.11.2026 значения: `npm test` — 558 unit + 56 parser + 23
 scheduler, все зелёные; `node --test billing-server/test.mjs` — 11 зелёных;
 `vite build` — 74 модуля. Android JVM-тестов — 17 (`@Test`) в четырёх файлах
 `android/app/src/test/`.

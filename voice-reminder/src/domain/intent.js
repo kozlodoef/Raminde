@@ -1,5 +1,6 @@
 import { parseReminder } from "../lib/timeParser.js";
 import { WEEKDAYS_SRC } from "./time-lexicon.js";
+import { findDayLists } from "./date-list.js";
 import {
   defaultSchedule,
   localDate,
@@ -114,9 +115,22 @@ export function scoreConfidence({ issues = [], doubts = [], parsed = {} } = {}) 
  * (две): во втором случае приложение обязано спросить, а не выбрать первую.
  * Считаются только явные обороты даты — «завтра», «послезавтра», «вчера»,
  * день недели, число с месяцем (словами или цифрами), числовая дата.
+ *
+ * Список дней общим месяцем — «28 и 29 ноября» — это тоже несколько дат, и
+ * его нужно посчитать за все дни: раньше он считался за одну, и приложение
+ * молчало, хотя половина дат терялась.
  */
 export function countDateCandidates(phrase) {
   const p = String(phrase || "").toLowerCase().replaceAll("ё", "е");
+  // Списки дней на один месяц считаем первыми и вырезаем: внутри них дни
+  // стоят без месяца, и отдельные шаблоны ниже их не увидят.
+  const lists = findDayLists(p);
+  let total = 0;
+  let rest = p;
+  for (const list of lists) {
+    total += list.days.length;
+    rest = rest.slice(0, list.start) + " " + rest.slice(list.end);
+  }
   const monthAlt = "(?:" + MONTHS_RU.join("|") + ")";
   // День перед месяцем: цифрой, количественным числительным («двадцать
   // пять») или порядковым («двадцать пятого»). Необязателен: «в декабре»
@@ -146,9 +160,9 @@ export function countDateCandidates(phrase) {
     ),
     /(?<![\d.:])\d{1,2}[./](?:0[1-9]|1[0-2])(?![.\d])/gu,
   ];
-  let total = 0;
-  for (const re of patterns) total += (p.match(re) || []).length;
-  return total;
+  let counted = 0;
+  for (const re of patterns) counted += (rest.match(re) || []).length;
+  return total + counted;
 }
 
 export function parseIntent(phrase, now = new Date()) {
@@ -320,8 +334,10 @@ export function parseIntent(phrase, now = new Date()) {
       choices: parsed.choices,
       chosen: parsed.choices[0],
     });
-  // Несколько дат в одной фразе: каждую можно развести кнопкой «Добавить»,
-  // но молча выбрать одну нельзя — напоминание уедет не туда.
+  // Несколько дат в одной фразе. Раньше это давало вопрос в окне и совет
+  // «развести кнопкой „Добавить“» — кнопки, которой в приложении нет. Теперь
+  // такие фразы ставятся на все названные даты сразу (domain/date-list.js), а
+  // сомнение остаётся только для случаев, где список разобрать не удалось.
   const dateCandidates = countDateCandidates(rest);
   if (recurring && parsed.when && !multiple)
     s.times = [

@@ -147,8 +147,11 @@ test("self-correction chooses the corrected time", () =>
   ));
 test("different scoped events cannot silently become a cross product", () =>
   assert.ok(
+    // Раньше здесь искалось «по очереди» — от совета «разведите кнопкой
+    // „Добавить“». Кнопки в приложении нет с версии 1.5.0, поэтому совет
+    // переписан: теперь он говорит, что делать на самом деле.
     parseGroup("В 9 подъём, в 11 завтрак", [], now).issues.some((e) =>
-      e.includes("по очереди"),
+      e.includes("отдельными напоминаниями"),
     ),
   ));
 
