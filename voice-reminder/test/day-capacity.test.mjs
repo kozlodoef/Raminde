@@ -5,7 +5,14 @@ import {
   daySegments,
 } from "../src/domain/day-capacity.js";
 import { COLORS } from "../src/domain/groups.js";
+import { zone } from "../src/domain/calendar.js";
 const day = "2026-11-08";
+// Часовой пояс — пояс машины, а не UTC: срабатывания группируются по местным
+// дням, и «24 часа в одни сутки» получается только там, где время правила и
+// местное время совпадают. На UTC тест зависел бы от пояса машины.
+//
+// У двух разных напоминаний не может быть одна дата и одно время
+// (domain/time-conflicts.js), поэтому тестовые правила занимают разные часы.
 const rule = (id, n = 1, dates = [day]) => ({
   id,
   text: id,
@@ -14,7 +21,7 @@ const rule = (id, n = 1, dates = [day]) => ({
   schedule: {
     kind: "dates",
     timezoneMode: "fixed",
-    timezone: "UTC",
+    timezone: zone(),
     dates,
     times: Array.from(
       { length: n },
@@ -22,48 +29,88 @@ const rule = (id, n = 1, dates = [day]) => ({
     ),
   },
 });
+/** Правило на одно время; время задаётся явно. */
+const at = (id, time, dates = [day]) => ({
+  ...rule(id),
+  schedule: {
+    ...rule(id).schedule,
+    dates,
+    times: [String(time)],
+  },
+});
+/** Правило на несколько времён; часы задаются явно. */
+const times = (id, list, dates = [day]) => ({
+  ...rule(id),
+  schedule: { ...rule(id).schedule, dates, times: list.map(String) },
+});
+/** Сколько часов в сутках — столько и мест в самом плотном дне. */
+const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0") + ":00");
 // Предел на день — 24, по числу часов. Раньше было 12, и это упиралось
 // в обычный плотный день.
 test("24 occurrences on one day are accepted; 25 are rejected", () => {
-  const saved = Array.from({ length: 23 }, (_, i) => rule("e" + i));
-  assert.doesNotThrow(() => assertDailyCapacity(saved, [rule("last")]));
+  // Двадцать три напоминания на свои часы плюс одно — ровно сутки.
+  const saved = HOURS.slice(0, 23).map((h) => at("e" + h, h));
+  assert.doesNotThrow(() => assertDailyCapacity(saved, [at("last", HOURS[23])]));
+  // Двадцать пятое место отклоняется сообщением о дневном пределе. Время у
+  // него своё (23:30), поэтому сообщение — именно про переполненный день, а
+  // не про столкновение с другим напоминанием.
   assert.throws(
-    () => assertDailyCapacity([...saved, rule("last")], [rule("overflow")]),
-    /25 напоминаний/,
+    () =>
+      assertDailyCapacity([...saved, at("last", HOURS[23])], [
+        at("overflow", "23:30"),
+      ]),
+    /Максимум — 24/,
   );
 });
 test("multiple times consume multiple places on each selected day", () => {
-  const saved = Array.from({ length: 22 }, (_, i) => rule("e" + i));
+  // 22 напоминания на два дня: на 09.11 осталось два свободных часа из 24.
+  // Три новых времени на этот день переполняют его.
+  const saved = HOURS.slice(0, 22).map((h) =>
+    at("e" + h, h, [day, "2026-11-09"]),
+  );
   assert.throws(
-    () => assertDailyCapacity(saved, [rule("three", 3, [day, "2026-11-09"])]),
+    () =>
+      assertDailyCapacity(saved, [
+        times("three", [HOURS[22], HOURS[23], "23:30"], ["2026-11-09"]),
+      ]),
     /напоминаний/,
   );
 });
 test("editing a group replaces old occurrences, rather than doubling their count", () => {
-  const saved = Array.from({ length: 24 }, (_, i) => rule("e" + i));
+  const saved = HOURS.map((h) => at("e" + h, h));
   assert.doesNotThrow(() =>
     assertDailyCapacity(saved, [{ ...saved[0], text: "Edited" }]),
   );
 });
 test("batch is validated together before any groups are saved", () => {
-  const saved = Array.from({ length: 23 }, (_, i) => rule("e" + i));
+  // 23 занятых часа и два новых времени (23:00 и 23:30) — по отдельности
+  // каждое помещается, вместе переполняют день. Проверка должна отклонять
+  // пачку целиком, а не сохранять первое и спотыкаться на втором.
+  const saved = HOURS.slice(0, 23).map((h) => at("e" + h, h));
   assert.throws(
-    () => assertDailyCapacity(saved, [rule("a"), rule("b")]),
-    /25 напоминаний/,
+    () =>
+      assertDailyCapacity(saved, [
+        at("a", HOURS[23]),
+        at("b", "23:30"),
+      ]),
+    /Максимум — 24/,
   );
 });
 test("explicit dates far beyond a year still respect the limit", () => {
   const future = "2080-01-04",
-    saved = Array.from({ length: 24 }, (_, i) => rule("e" + i, 1, [future]));
+    saved = HOURS.slice(0, 23).map((h) => at("e" + h, h, [future]));
   assert.throws(
-    () => assertDailyCapacity(saved, [rule("future", 1, [future])]),
-    /25 напоминаний/,
+    () =>
+      assertDailyCapacity(saved, [
+        times("future", [HOURS[23], "23:30"], [future]),
+      ]),
+    /Максимум — 24/,
   );
 });
 test("paused new group does not consume places", () => {
-  const saved = Array.from({ length: 24 }, (_, i) => rule("e" + i));
+  const saved = HOURS.map((h) => at("e" + h, h));
   assert.doesNotThrow(() =>
-    assertDailyCapacity(saved, [{ ...rule("paused"), enabled: false }]),
+    assertDailyCapacity(saved, [{ ...at("paused", HOURS[5]), enabled: false }]),
   );
 });
 test("ring deduplicates stored occurrence and its preview", () => {

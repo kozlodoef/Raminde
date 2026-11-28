@@ -181,9 +181,19 @@ test("expired trial no longer blocks saving: the wall is gone", async () => {
       "raminde.v2",
       JSON.stringify({ ...r.emptyState(), access, reminders: [saved] }),
     );
-    const next = await r.putReminder({ ...saved, id: "new" });
+    const next = await r.putReminder({
+      ...saved,
+      id: "new",
+      // Своё время: у разных напоминаний не может быть одна дата и одно
+      // время (domain/time-conflicts.js).
+      schedule: { ...base, dates: ["2099-10-08"], times: ["12:00"] },
+    });
     assert.ok(next.reminders.some((x) => x.id === "new"));
-    const paused = await r.putReminder({ ...saved, enabled: false });
+    const paused = await r.putReminder({
+      ...saved,
+      enabled: false,
+      schedule: { ...base, dates: ["2099-10-08"], times: ["10:00"] },
+    });
     assert.equal(paused.reminders[0].enabled, false);
     assert.equal(paused.access.trialStartedAt, access.trialStartedAt);
   } finally {

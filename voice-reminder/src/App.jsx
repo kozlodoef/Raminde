@@ -86,6 +86,7 @@ import {
   dateLabel,
   dateNote,
   pastNotice as pastNoticeDraft,
+  timeClashNotice,
   applyHourChoice,
   wantsTimeConfirm as wantsTimeConfirmDraft,
   shiftMonth,
@@ -519,6 +520,16 @@ export default function App() {
    * @returns {string} текст сообщения или пустая строка
    */
   const pastNotice = (current) => pastNoticeDraft(current, new Date());
+  /**
+   * Предупреждение «на это время уже есть напоминание» при вводе.
+   *
+   * Текст берём из черновика: в ref лежит уже разобранная фраза, а state
+   * может отставать на один кадр. Сохранённые напоминания — из состояния.
+   * Сначала показываем прошедшее время: это ошибка самого ввода, и о ней
+   * надо сказать раньше, чем о чужом напоминании.
+   */
+  const inputNotice = (current) =>
+    pastNotice(current) || timeClashNotice(current, state?.reminders || []);
   function typePhrase(phrase) {
     setLive(phrase);
     setCreating(!!phrase.trim());
@@ -534,7 +545,7 @@ export default function App() {
       setDraft(next);
       // Прошедшее время видно сразу при вводе, а не только при сохранении:
       // человек успевает поправить дату, пока не нажал «Готово».
-      setMessage(pastNotice(next));
+      setMessage(inputNotice(next));
       // Показываем фразу цифрами: «двадцать пятого декабря в 19:30»
       // читается и проверяется быстрее, чем «двадцать пятого декабря
       // в половину восьмого вечера». Сырая расшифровка остаётся в
@@ -550,8 +561,9 @@ export default function App() {
     if (result.blocked) return;
     draftRef.current = result.draft;
     setDraft(result.draft);
-    // Отметили день, на котором время уже прошло, — говорим сразу.
-    setMessage(pastNotice(result.draft));
+    // Отметили день, на котором время уже прошло или занято другим
+    // напоминанием, — говорим сразу.
+    setMessage(inputNotice(result.draft));
   };
   const remindersKey = JSON.stringify([
     state?.reminders || [],
