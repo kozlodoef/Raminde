@@ -15,7 +15,6 @@ import {
   findTimeConflict,
   TIME_CONFLICT_MESSAGE,
 } from "../src/domain/time-conflicts.js";
-import { timeClashNotice } from "../src/domain/draft-model.js";
 import { localDate, zone } from "../src/domain/calendar.js";
 
 const KEY = "raminde.v2";
@@ -211,56 +210,14 @@ test("несколько напоминаний проверяются в одн
   assert.ok(clash, "два напоминания пачки на одно время должны конфликтовать");
 });
 
-// --- Предупреждение при вводе ---
-
-test("предупреждение при вводе называет то же правило", () => {
-  const d = "2027-03-04";
-  const reminders = [reminder("a", d, "10:00")];
-  const draft = {
-    text: "Позвонить",
-    times: ["10:00"],
-    dates: [d],
-    selectedDates: [d],
-    schedule: { kind: "dates", dates: [d], times: ["10:00"] },
-  };
-  assert.equal(timeClashNotice(draft, reminders), TIME_CONFLICT_MESSAGE);
-});
-
-test("свободное время при вводе молчит", () => {
-  const d = "2027-03-04";
-  const reminders = [reminder("a", d, "10:00")];
-  const draft = {
-    text: "Позвонить",
-    times: ["11:00"],
-    dates: [d],
-    selectedDates: [d],
-    schedule: { kind: "dates", dates: [d], times: ["11:00"] },
-  };
-  assert.equal(timeClashNotice(draft, reminders), "");
-});
-
-test("черновик без времени при вводе молчит", () => {
-  assert.equal(
-    timeClashNotice({ text: "Позвонить", times: [] }, [
-      reminder("a", "2027-03-04", "10:00"),
-    ]),
-    "",
-  );
-});
-
-test("фраза без даты проверяется по сегодняшнему дню", () => {
-  // Напоминание встанет на сегодня — значит, и время занимает сегодняшнее.
-  const today = localDate();
-  const reminders = [reminder("a", today, "10:00")];
-  const draft = {
-    text: "Позвонить",
-    times: ["10:00"],
-    dates: [],
-    selectedDates: [],
-    schedule: { kind: "dates", dates: [], times: ["10:00"] },
-  };
-  assert.equal(timeClashNotice(draft, reminders), TIME_CONFLICT_MESSAGE);
-});
+// --- Про предупреждение при вводе ---
+//
+// Проверки убраны вместе с самим предупреждением. Владелец потребовал, чтобы
+// сообщение появлялось один раз и только по нажатию «Готово»: при наборе
+// текста оно висело над полем постоянно и мешало править уже сохранённое
+// напоминание. Правило теперь проверяется там, где оно и срабатывает, —
+// при сохранении (тесты выше), а функция timeClashNotice из
+// domain/draft-model.js удалена.
 
 test("часовой пояс берётся из устройства", () => {
   // Проверка не должна зависеть от машины: сравнение идёт по местным дням.

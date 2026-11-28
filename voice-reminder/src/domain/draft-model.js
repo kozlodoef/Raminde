@@ -10,7 +10,6 @@ import {
   PAST_TIME_MESSAGE,
 } from "./calendar.js";
 import { editorPhrase } from "./home-editor.js";
-import { findTimeConflict, TIME_CONFLICT_MESSAGE } from "./time-conflicts.js";
 
 export const uid = () => crypto.randomUUID();
 
@@ -222,56 +221,7 @@ export function pastNotice(current, now = new Date()) {
 }
 
 /**
- * Предупреждение «на это время уже есть напоминание» при вводе.
- *
- * То же правило, что проверяется при сохранении (domain/time-conflicts.js), но
- * показанное заранее: человек узнаёт о столкновении, пока набирает фразу или
- * отмечает дату, а не после нажатия «Готово», когда всё уже набрано.
- *
- * Пустой черновик молчит, чтобы новый ввод не открывался чужим сообщением.
- * Текст напоминания здесь не важен — важно время: проверка идёт по
- * расписанию, которое получится при сохранении, и по уже сохранённым
- * напоминаниям без текущего (правка сама с собой не конфликтует).
- *
- * @param {object} current — текущий черновик
- * @param {object[]} reminders — сохранённые напоминания
- * @returns {string} текст сообщения или пустая строка
- */
-export function timeClashNotice(current, reminders) {
-  const schedule = current?.schedule;
-  const times = (current?.times || schedule?.times || []).filter(Boolean);
-  if (!times.length) return "";
-  const dates = current?.selectedDates?.length
-    ? current.selectedDates
-    : current?.dates?.length
-      ? current.dates
-      : null;
-  // Без даты сохранение поставит напоминание на сегодня — проверяем именно
-  // это, как и в pastNotice. У повторяющегося правила свои дни в расписании.
-  const upcoming =
-    dates || schedule?.kind === "dates" || schedule?.kind === "calendar"
-      ? schedule
-      : null;
-  const candidate = {
-    ...(current || {}),
-    enabled: true,
-    schedule:
-      upcoming?.kind && upcoming.kind !== "dates"
-        ? { ...upcoming, times }
-        : {
-            ...(upcoming || {}),
-            kind: "dates",
-            dates: dates || [localDate(new Date())],
-            times,
-            timezoneMode: upcoming?.timezoneMode || "deviceLocal",
-          },
-  };
-  return findTimeConflict(reminders || [], [candidate])
-    ? TIME_CONFLICT_MESSAGE
-    : "";
-}
-
-/** Сдвиг месяца на step: «2026-11», -1 → «2026-10». */
+ * Сдвиг месяца на step: «2026-11», -1 → «2026-10». */
 export function shiftMonth(m, step) {
   const [y, n] = m.split("-").map(Number),
     d = new Date(y, n - 1 + step, 1);

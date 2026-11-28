@@ -86,6 +86,57 @@ test("typed replacement removes obsolete times", () => {
   assert.deepEqual(b.times, ["21:00"]);
   assert.equal(b.text, "Позвонить маме");
 });
+// Правка сохранённого напоминания не должна менять его дату.
+//
+// Так черновик открывает editRule в App.jsx: дни лежат в dates, а
+// selectedDates пуст. Раньше разбор брал только selectedDates, не находил
+// дат и подставлял сегодняшний день — человек правил текст, а напоминание
+// молча переезжало на сегодня.
+test("правка текста сохранённого напоминания сохраняет его дату", () => {
+  const saved = {
+    ...empty(),
+    text: "Позвонить маме",
+    phrase: "в 10:00 позвонить маме",
+    dates: ["2026-10-23"],
+    times: ["10:00"],
+    schedule: {
+      kind: "dates",
+      dates: ["2026-10-23"],
+      times: ["10:00"],
+      timezoneMode: "deviceLocal",
+    },
+  };
+  const edited = parseEditor("в 10:00 позвонить маме срочно", saved, now);
+  assert.deepEqual(edited.dates, ["2026-10-23"]);
+  assert.deepEqual(
+    buildGroup(edited, now.getTime(), { allowPast: true }).schedule.dates,
+    ["2026-10-23"],
+  );
+});
+test("правка напоминания из прошлого не подставляет прошедшую дату", () => {
+  // День уже прошёл: держать его в черновике нельзя, иначе правка текста
+  // упала бы на проверке прошедшего времени. Такой черновик встаёт на
+  // сегодня — как и раньше.
+  const saved = {
+    ...empty(),
+    text: "Позвонить маме",
+    phrase: "в 10:00 позвонить маме",
+    dates: ["2026-10-01"],
+    times: ["20:00"],
+    schedule: {
+      kind: "dates",
+      dates: ["2026-10-01"],
+      times: ["20:00"],
+      timezoneMode: "deviceLocal",
+    },
+  };
+  const edited = parseEditor("в 20:00 позвонить маме срочно", saved, now);
+  assert.deepEqual(edited.dates, []);
+  assert.deepEqual(
+    buildGroup(edited, now.getTime(), { allowPast: true }).schedule.dates,
+    ["2026-10-19"],
+  );
+});
 test("older saved drafts obtain a readable phrase", () => {
   assert.equal(
     editorPhrase({ text: "Таблетка", times: ["09:00", "20:00"] }),

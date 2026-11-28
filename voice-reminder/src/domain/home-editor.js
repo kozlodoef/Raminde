@@ -1,4 +1,5 @@
 import { parseGroup, dropDateWords, spokenDateKind } from "./groups.js";
+import { localDate } from "./calendar.js";
 import { toDigits } from "./phrase-digits.js";
 import { spokenDate, stripDate, dateComplaint } from "./dates-spoken.js";
 
@@ -37,6 +38,35 @@ export function parseEditor(phrase, current, now = new Date(), options = {}) {
     now,
     { dates: dateSpeech },
   );
+  // Даты, уже стоящие в черновике, — вернуть, если фраза своей даты не назвала.
+  //
+  // Так черновик открывает правку сохранённого напоминания (editRule в
+  // App.jsx): дни лежат в dates, а selectedDates пуст. Раньше при наборе
+  // следующего же слова разбор не находил дат и подставлял сегодняшний день —
+  // человек правил текст, а напоминание молча переезжало на сегодня.
+  //
+  // Даты не подмешиваются в разбор (иначе фраза «завтра», сказанная при уже
+  // выбранной дате, давала бы лишний вопрос «какие даты использовать»), а
+  // возвращаются только тогда, когда разбор сам оказался без даты. Прошедшие
+  // дни отбрасываем: их разбор не принимает, и держать их в черновике нельзя.
+  const keptDates = (
+    current?.selectedDates?.length ? current.selectedDates : current?.dates || []
+  ).filter((d) => d >= localDate(now));
+  const keepDates = (draft) =>
+    !keptDates.length ||
+    draft.dates?.length ||
+    !(draft.schedule?.kind === undefined || draft.schedule.kind === "dates")
+      ? draft
+      : {
+          ...draft,
+          dates: [...keptDates].sort(),
+          schedule: {
+            ...draft.schedule,
+            kind: "dates",
+            dates: [...keptDates].sort(),
+            times: draft.times || draft.schedule?.times || [],
+          },
+        };
 
   // Распознавание дат из речи — платная возможность. Когда она недоступна,
   // слова даты из фразы не разбираем, но и в текст напоминания не пускаем:
@@ -44,7 +74,7 @@ export function parseEditor(phrase, current, now = new Date(), options = {}) {
   if (!dateSpeech) {
     const clean = dropDateWords(phrase);
     const rest = parseGroup(clean || "", [], now, { dates: false });
-    return {
+    return keepDates({
       ...current,
       ...rest,
       phrase: clean,
@@ -65,7 +95,7 @@ export function parseEditor(phrase, current, now = new Date(), options = {}) {
       spokenDateWord: spokenDateKind(phrase),
       id: current.id,
       color: current.color,
-    };
+    });
   }
 
   // Дату, произнесённую словами («двадцать пятого декабря», «первого
@@ -83,7 +113,7 @@ export function parseEditor(phrase, current, now = new Date(), options = {}) {
     if (!alreadySame) {
       const rest = stripDate(phrase, spoken.match).trim();
       const withoutDate = parseGroup(rest || phrase, [], now, { dates: dateSpeech });
-      return {
+      return keepDates({
         ...current,
         ...withoutDate,
         phrase: rest || withoutDate.text || parsed.text,
@@ -102,7 +132,7 @@ export function parseEditor(phrase, current, now = new Date(), options = {}) {
         },
         id: current.id,
         color: current.color,
-      };
+      });
     }
   } else {
     // Дата названа, но такой не бывает: «двадцать девятого февраля» в
@@ -123,7 +153,7 @@ export function parseEditor(phrase, current, now = new Date(), options = {}) {
       const others = (parsed.issues || []).filter(
         (e) => !/Такой даты/i.test(e),
       );
-      return {
+      return keepDates({
         ...current,
         ...parsed,
         phrase: cleaned || phrase,
@@ -132,17 +162,17 @@ export function parseEditor(phrase, current, now = new Date(), options = {}) {
         dateConflict: null,
         id: current.id,
         color: current.color,
-      };
+      });
     }
   }
 
-  return {
+  return keepDates({
     ...current,
     ...parsed,
     phrase,
     id: current.id,
     color: current.color,
-  };
+  });
 }
 /**
  * Отмечает или снимает дату на календаре.
