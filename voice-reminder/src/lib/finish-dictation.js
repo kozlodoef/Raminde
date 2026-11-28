@@ -1,5 +1,10 @@
 // Stop recording, then wait for the final parsing task. Never save an interim transcript.
-export async function finishDictation({ task, session, timeoutMs = 12000 }) {
+//
+// timeoutMs = 20 с, а не 12 с, из-за холодной загрузки модели распознавания:
+// если человек нажал «Начать» и сразу «Готово», ожидание включает в себя
+// догрузку модели (на слабом телефоне около 10 с). При прежних 12 с такое
+// нажатие давало «Распознавание не завершилось» вместо результата.
+export async function finishDictation({ task, session, timeoutMs = 20000 }) {
   if (!task) throw Error('Не удалось завершить запись. Повторите диктовку.');
   let stopped = false, poll, timeout;
   const stop = () => {

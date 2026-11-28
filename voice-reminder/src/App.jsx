@@ -8,6 +8,7 @@ import {
 import { toDigits } from "./domain/phrase-digits.js";
 import React, { useEffect, useRef, useState, useMemo } from "react";
 import { isNative } from "./lib/native.js";
+import { warmUpRecognition } from "./lib/speech.js";
 import { startContinuousDictation } from "./lib/continuous-dictation.js";
 import { finishDictation } from "./lib/finish-dictation.js";
 import { primeAudio, playRecordingCue, playDictationDoneCue } from "./lib/alerts.js";
@@ -167,6 +168,19 @@ export default function App() {
         "raminde.drafts.legacy-backup",
         JSON.stringify(legacy),
       );
+  }, []);
+  useEffect(() => {
+    // Прогрев движка распознавания сразу после запуска.
+    //
+    // Модель (~70 МБ) грузится лениво, и на слабом телефоне это около 10
+    // секунд. Раньше загрузка шла внутри первого нажатия «Начать»: кнопка
+    // уже показывала «Готово», а микрофон ещё не был открыт, и сказанное в
+    // эти секунды пропадало — приходилось нажимать второй раз.
+    //
+    // Микрофон прогрев не открывает и разрешение не спрашивает: он только
+    // читает модель из APK.
+    if (!isNative()) return;
+    warmUpRecognition().catch(() => {});
   }, []);
   useEffect(() => {
     if (!message) return;
@@ -993,6 +1007,10 @@ export default function App() {
   const settings = state.settings;
   const voiceActive = voice !== "idle";
   const composing = creating || voiceActive;
+  // Подготовка распознавания: кнопка уже в режиме записи, но микрофон ещё
+  // не открыт. Раньше в эти секунды на кнопке было «Готово», и человек
+  // начинал говорить в выключенный микрофон. Показываем честное состояние.
+  const startingVoice = voice === "starting";
   const dates = draft.dates;
   const trial = bill?.trialEndsAt || state.access?.trialEndsAt,
     active = bill ? bill.active : accessActive(state.access);
@@ -1095,19 +1113,37 @@ export default function App() {
                 onChange={(e) => typePhrase(e.target.value)}
               />
             </section>
+            {/* Нажатие во время подготовки завершает попытку, а не отменяет
+                её: save() дожидается запуска записи и останавливает её, так
+                что сказанное не пропадает. Отмена потеряла бы попытку — это
+                и был исходный дефект. */}
             <button
               className={
                 "focus-record " + (composing ? "is-recording" : "is-ready")
               }
               disabled={busy}
               aria-pressed={voiceActive}
-              aria-label={busy ? "Сохраняю" : composing ? "Готово" : "Начать"}
+              aria-label={
+                busy
+                  ? "Сохраняю"
+                  : startingVoice
+                    ? "Готовлю распознавание"
+                    : composing
+                      ? "Готово"
+                      : "Начать"
+              }
               onClick={composing ? save : listen}
             >
               <span className="record-symbol" aria-hidden="true">
-                {composing ? "✓" : "●"}
+                {busy || startingVoice ? "..." : composing ? "✓" : "●"}
               </span>
-              {busy ? "Сохраняю…" : composing ? "Готово" : "Начать"}
+              {busy
+                ? "Сохраняю..."
+                : startingVoice
+                  ? "Готовлю распознавание..."
+                  : composing
+                    ? "Готово"
+                    : "Начать"}
             </button>
             <Calendar
               month={month}

@@ -196,21 +196,19 @@ public class VoskRecognitionPlugin extends Plugin {
         return lastRealSpeechAt > 0 && (System.currentTimeMillis() - lastRealSpeechAt) < 3000;
     }
 
+    /**
+     * Готовит модель распознавания.
+     *
+     * Разрешение на микрофон здесь намеренно НЕ запрашивается. Загрузка модели
+     * (около 10 с на слабом телефоне) запускается в фоне сразу после старта
+     * приложения, поэтому системное окно разрешения всплывало бы само по себе,
+     * без действия человека. Модель микрофон не открывает.
+     *
+     * Разрешение запрашивается в start(): он вызывается только по нажатию
+     * «Начать», и диалог появляется как прямой ответ на действие человека.
+     */
     @PluginMethod
     public void prepare(PluginCall call) {
-        if (getPermissionState("microphone") != PermissionState.GRANTED) {
-            requestPermissionForAlias("microphone", call, "micResult");
-            return;
-        }
-        loadModel(call);
-    }
-
-    @PermissionCallback
-    private void micResult(PluginCall call) {
-        if (getPermissionState("microphone") != PermissionState.GRANTED) {
-            call.reject("not-allowed");
-            return;
-        }
         loadModel(call);
     }
 
@@ -395,8 +393,30 @@ public class VoskRecognitionPlugin extends Plugin {
         return loudestRms >= 0 ? loudest : -1;
     }
 
+    /**
+     * Начало записи. Разрешение на микрофон спрашивается именно здесь, в
+     * ответ на нажатие «Начать», а не при загрузке модели: прогрев идёт
+     * сразу после запуска приложения и системное окно появлялось бы само.
+     */
     @PluginMethod
     public void start(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            requestPermissionForAlias("microphone", call, "micResult");
+            return;
+        }
+        beginCapture(call);
+    }
+
+    @PermissionCallback
+    private void micResult(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            call.reject("not-allowed");
+            return;
+        }
+        beginCapture(call);
+    }
+
+    private void beginCapture(PluginCall call) {
         if (recognizer == null) {
             call.reject("model-not-ready");
             return;
