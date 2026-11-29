@@ -193,6 +193,21 @@
 :root[data-theme="dark"] .editor-note {
   color: #9fb6c1;
 }
+/* Что приложение поняло из фразы: «Понял: 29.11 в 07:00».
+   Отдельной строкой под полем, а не подменой текста в поле. Раньше дата и
+   время переписывали слова прямо во время набора — 26 подмен на одну фразу,
+   курсор прыгал, и рукописный ввод выглядел сломанным. */
+.understood-note {
+  margin: 8px 2px 0;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: #7ed8f6;
+  text-align: center;
+}
+:root[data-theme="dark"] .understood-note {
+  color: #9ee2f7;
+}
 .focus-record {
   flex: 0 0 54px;
   border: 1px solid #192e36;

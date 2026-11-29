@@ -593,9 +593,15 @@ export function toDigits(phrase, parsed, now = new Date()) {
     '(?<!\\p{L})(?:в\\s+)?(' + Object.keys(WEEKDAYS).join('|') + ')(?!\\p{L})',
     'giu',
   );
-  out = out.replace(weekdayRe, (full, name) => {
+  out = out.replace(weekdayRe, (full, name, offset, whole) => {
     const target = WEEKDAYS[name.toLowerCase().replaceAll('ё', 'е')];
     if (!target) return full;
+    // «каждый понедельник», «по пятницам» — это правило повтора, а не день
+    // месяца. Раньше «каждый понедельник в 9 утра» показывалось как «каждый
+    // 30.11 в 09:00»: подпись обещала разовое напоминание, хотя сохранялось
+    // еженедельное. Хуже того, показанный текст уходил назад в разбор (поле
+    // переписывалось при наборе), и правило действительно становилось разовым.
+    if (/(?:кажд\p{L}*|по)\s*$/iu.test(whole.slice(0, offset))) return full;
     // Ближайший такой день недели, включая сегодняшний.
     const d = new Date(now);
     const current = d.getDay() === 0 ? 7 : d.getDay();

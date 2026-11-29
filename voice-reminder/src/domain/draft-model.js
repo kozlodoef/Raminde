@@ -8,6 +8,7 @@ import {
   pad,
   hasPastOccurrence,
   PAST_TIME_MESSAGE,
+  describe,
 } from "./calendar.js";
 import { editorPhrase } from "./home-editor.js";
 
@@ -156,6 +157,79 @@ export function applyHourChoice(draft, clock, previous, now = new Date()) {
 }
 
 /**
+ * Незаконченный ли набор времени в конце фразы.
+ *
+ * Человек печатает «напомни в 18:00» посимвольно, и на шаге «напомни в 1»
+ * разбор видел готовое время 01:00 (или 13:00) и сразу показывал «Проверьте
+ * время/дату!» — предупреждение мигало посреди набора, хотя дописать ещё
+ * ничего не мешало. Здесь мы узнаём такие шаги и молчим.
+ *
+ * Слово времени («в семь») не считаем незаконченным: это законченное слово.
+ * Частичные слова вида «в сем» тоже не ловим намеренно — их разбор всё равно
+ * не примет за час, и предупреждения не будет.
+ *
+ * @param {object} current — текущий черновик
+ * @returns {boolean}
+ */
+export function endsWithPartialClock(current) {
+  const phrase = String(current?.phrase ?? "").trimEnd();
+  if (!phrase) return false;
+  // «в 1», «в 18», «на 7»: число часов без минут и без продолжения фразы.
+  // «в 18 часов» — законченная запись, её не трогаем.
+  if (/(?:^|\s)(?:в|на)\s*\d{1,2}\s*$/iu.test(phrase)) return true;
+  // «в 18:», «в 18:0»: минуты ещё набирают.
+  if (/(?:^|\s)(?:в|на)\s*\d{1,2}:\d?\s*$/iu.test(phrase)) return true;
+  return false;
+}
+
+/**
+ * Что приложение поняло из фразы — отдельной строкой под полем ввода.
+ *
+ * Зачем это отдельно от поля. Раньше распознанные дату и время показывали,
+ * переписывая сам текст («завтра» → «30.11»). Пока человек печатал, поле
+ * подменялось 26 раз на одну фразу, курсор прыгал, и ввод выглядел
+ * «сломанным». Теперь поле остаётся ровно тем, что человек набрал, а
+ * понятое время и дата видны рядом — проверить можно, мешать нельзя.
+ *
+ * Возвращает пустую строку, когда показывать нечего: нет времени, время ещё
+ * набирают или в поле пусто.
+ *
+ * @param {object} current — текущий черновик
+ * @param {Date} [now] — для подписи «сегодня»
+ * @param {object} [options] — allowPast: правка сохранённого, см. pastNotice
+ * @returns {string}
+ */
+export function understoodNote(current, now = new Date()) {
+  if (endsWithPartialClock(current)) return "";
+  const times = (current?.times || current?.schedule?.times || []).filter(
+    Boolean,
+  );
+  if (!times.length) return "";
+  const schedule = current?.schedule || {};
+  // Повторяющееся правило уже называет себя словами («каждый понедельник»),
+  // и повторять его датой в подсказке незачем — это вернуло бы ту же
+  // подмену, от которой мы ушли.
+  if (schedule.kind === "calendar" || schedule.kind === "interval") {
+    const parts = [describe(schedule), times.join(" · ")].filter(Boolean);
+    return "Понял: " + parts.join(" · ");
+  }
+  const dates = current?.selectedDates?.length
+    ? current.selectedDates
+    : current?.dates?.length
+      ? current.dates
+      : schedule?.dates?.length
+        ? schedule.dates
+        : [];
+  const day = dates.length
+    ? dates
+        .slice(0, 3)
+        .map((d) => dateLabel(d))
+        .join(", ") + (dates.length > 3 ? " и ещё " + (dates.length - 3) : "")
+    : "сегодня";
+  return "Понял: " + day + " в " + times.join(" · ");
+}
+
+/**
  * Предупреждение о прошедшем времени, которое показывается прямо при вводе.
  *
  * Вынесено из App.jsx: это решение о данных, и его нужно проверять тестом.
@@ -172,7 +246,16 @@ export function applyHourChoice(draft, clock, previous, now = new Date()) {
  * @param {Date} [now] — текущий момент
  * @returns {string} текст сообщения или пустая строка
  */
-export function pastNotice(current, now = new Date()) {
+export function pastNotice(current, now = new Date(), options = {}) {
+  // Пока время не дописано, судить не о чем: «напомни в 1» — это ещё набор
+  // «18:00», а не напоминание на час дня. Без этой проверки предупреждение
+  // вспыхивало посреди набора и гасло на следующем нажатии.
+  if (endsWithPartialClock(current)) return "";
+  // Правка уже сохранённого напоминания: прошлые срабатывания в нём законны,
+  // и сохранение такие правила пропускает (buildGroup с allowPast). Молчим,
+  // иначе при открытии карточки на правку человек сразу видел ошибку, хотя
+  // «Готово» сохраняет без возражений.
+  if (options.allowPast) return "";
   const schedule = current?.schedule;
   const times = (current?.times || schedule?.times || []).filter(Boolean);
 

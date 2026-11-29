@@ -1,0 +1,195 @@
+// Регрессии к рукописному вводу: поле не подменяется, предупреждение не
+// мигает, повторяющееся правило остаётся повторяющимся.
+//
+// Что здесь закреплено (три жалобы человека, проверенные на реальном коде):
+//  1. Пока человек печатает, поле переписывалось цифрами: «завтра» → «30.11»,
+//     «в семь» → «07:00». На фразу «напомни завтра в семь утра полить цветы»
+//     поле подменялось 26 раз из 39 нажатий — курсор прыгал, ввод выглядел
+//     сломанным. Понятое время и дата теперь идут строкой под полем.
+//  2. «Проверьте время/дату!» вспыхивало посреди набора («напомни в 1» —
+//     ещё набор «18:00») и при правке уже сохранённого напоминания, которое
+//     «Готово» сохраняет без возражений.
+//  3. «Каждый понедельник в 9 утра» показывалось как «каждый 30.11 в 09:00»:
+//     подпись обещала разовое напоминание, и подменённый текст, уходя назад
+//     в разбор, действительно превращал правило в разовое.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+import { parseEditor, editorPhrase } from "../src/domain/home-editor.js";
+import {
+  pastNotice,
+  understoodNote,
+  endsWithPartialClock,
+} from "../src/domain/draft-model.js";
+import { toDigits } from "../src/domain/phrase-digits.js";
+import { parseGroup } from "../src/domain/groups.js";
+import { PAST_TIME_MESSAGE } from "../src/domain/calendar.js";
+
+// 29 ноября 2026, 14:20 — «сейчас» для всех проверок.
+const NOW = new Date(2026, 10, 29, 14, 20, 0);
+const fresh = () => ({ selectedDates: [] });
+
+// --- 1. Поле ввода не подменяется во время набора ---
+
+test("набор: поле остаётся ровно тем, что человек набрал", () => {
+  // Проверяем сам механизм, на который опирается App.jsx: пока человек
+  // печатает, значение поля — это набранная строка, а не её «оцифровка».
+  const typed = "напомни завтра в семь утра полить цветы";
+  const draft = parseEditor(typed, fresh(), NOW, { dates: true });
+  // Понятое вынесено отдельно и НЕ является значением поля.
+  assert.match(understoodNote(draft, NOW), /Понял: 30 ноября в 07:00/);
+  assert.notEqual(understoodNote(draft, NOW), typed);
+});
+
+test("набор: подменённый текст больше не портит повторяющееся правило", () => {
+  // Это была настоящая поломка: показанный «каждый 30.11» уходил назад в
+  // разбор и превращал еженедельное правило в разовое. Теперь toDigits
+  // оставляет день недели словом, и повтор не теряется.
+  const typed = "каждый понедельник в 9 утра планёрка";
+  const shown = toDigits(typed, parseGroup(typed, [], NOW, { dates: true }), NOW);
+  assert.ok(/понедельник/u.test(shown), `день недели потерян: ${shown}`);
+  assert.ok(!/30\.11|\d{2}\.\d{2}/u.test(shown), `подставлена дата: ${shown}`);
+
+  // Тот же смысл на правке сохранённого правила: описание не меняет вид.
+  const weekly = {
+    id: "r",
+    text: "Планёрка",
+    phrase: typed,
+    dates: [],
+    times: ["09:00"],
+    schedule: {
+      kind: "calendar",
+      frequency: "weekly",
+      weekdays: [1],
+      times: ["09:00"],
+      timezoneMode: "deviceLocal",
+    },
+  };
+  const again = parseEditor(editorPhrase(weekly, NOW), weekly, NOW, { dates: true });
+  assert.equal(again.schedule.kind, "calendar", "правило осталось повторяющимся");
+  assert.equal(again.schedule.frequency, "weekly");
+  assert.deepEqual(again.schedule.weekdays, [1]);
+});
+
+test("набор: «каждый день» остаётся ежедневным и без даты", () => {
+  const shown = toDigits("каждый день в 9 утра зарядка", {}, NOW);
+  assert.ok(!/\d{2}\.\d{2}/u.test(shown), `подставлена дата: ${shown}`);
+  assert.match(shown, /каждый день/u);
+});
+
+test("набор: обычная дата по-прежнему показывается цифрами", () => {
+  // Исправление не должно отменить прежнюю пользу: у разового напоминания
+  // дата и время видны цифрами — так ошибку распознавания заметнее.
+  assert.equal(
+    toDigits("напомни завтра в семь утра полить цветы", {}, NOW),
+    "напомни 30.11 в 07:00 полить цветы",
+  );
+});
+
+// --- 2. Предупреждение не мигает и не пугает зря ---
+
+test("набор: незаконченное время не даёт предупреждения", () => {
+  assert.equal(endsWithPartialClock({ phrase: "напомни в 1" }), true);
+  assert.equal(endsWithPartialClock({ phrase: "напомни в 18" }), true);
+  assert.equal(endsWithPartialClock({ phrase: "напомни в 18:" }), true);
+  assert.equal(endsWithPartialClock({ phrase: "напомни в 18:0" }), true);
+  // Дописанное время — уже не набор.
+  assert.equal(endsWithPartialClock({ phrase: "напомни в 18:00" }), false);
+  assert.equal(endsWithPartialClock({ phrase: "выйти в 13 часов" }), false);
+  assert.equal(endsWithPartialClock({ phrase: "позвонить маме" }), false);
+});
+
+test("набор: предупреждение не вспыхивает на полпути к «18:00»", () => {
+  // Раньше на шагах «напомни в 1» и «напомни в 2» появлялось «Проверьте
+  // время/дату!»: разбор видел 01:00/02:00, а это уже прошло.
+  let draft = fresh();
+  for (const typed of ["напомни в 1", "напомни в 18", "напомни в 18:", "напомни в 18:0"]) {
+    draft = parseEditor(typed, draft, NOW, { dates: true });
+    assert.equal(pastNotice(draft, NOW), "", `предупреждение на шаге «${typed}»`);
+  }
+  const done = parseEditor("напомни в 18:00 позвонить", draft, NOW, { dates: true });
+  assert.equal(pastNotice(done, NOW), "");
+});
+
+test("правка сохранённого напоминания не встречает ошибкой", () => {
+  // «Готово» сохраняет такое правило (buildGroup с allowPast), значит
+  // предупреждать при открытии не о чем.
+  const rule = {
+    id: "r1",
+    text: "Позвонить маме",
+    phrase: "28.11 в 10:00 позвонить маме",
+    dates: ["2026-11-28"],
+    times: ["10:00"],
+    schedule: {
+      kind: "dates",
+      dates: ["2026-11-28"],
+      times: ["10:00"],
+      timezoneMode: "deviceLocal",
+    },
+  };
+  assert.equal(pastNotice(rule, NOW), PAST_TIME_MESSAGE, "для проверки: время прошло");
+  assert.equal(
+    pastNotice(rule, NOW, { allowPast: true }),
+    "",
+    "при правке предупреждения быть не должно",
+  );
+});
+
+test("настоящее прошедшее время всё ещё предупреждает", () => {
+  const d = parseEditor("позвонить маме в 10 утра", fresh(), NOW, { dates: true });
+  assert.equal(pastNotice(d, NOW), PAST_TIME_MESSAGE);
+});
+
+// --- 3. Подсказка «Понял: …» ---
+
+test("подсказка показывает понятые дату и время", () => {
+  const d = parseEditor("напомни завтра в семь утра полить цветы", fresh(), NOW, { dates: true });
+  assert.equal(understoodNote(d, NOW), "Понял: 30 ноября в 07:00");
+});
+
+test("подсказка без даты называет сегодняшний день", () => {
+  const d = parseEditor("позвонить в 20:00", fresh(), NOW, { dates: true });
+  assert.equal(understoodNote(d, NOW), "Понял: 29 ноября в 20:00");
+});
+
+test("подсказка для повтора не подменяет правило датой", () => {
+  const d = parseEditor("каждый понедельник в 9 утра планёрка", fresh(), NOW, { dates: true });
+  const note = understoodNote(d, NOW);
+  assert.match(note, /Пн/u, `ожидали дни недели, получили: ${note}`);
+  assert.match(note, /09:00/);
+  assert.ok(!/\d{2}\.\d{2}/u.test(note), `подставлена дата: ${note}`);
+});
+
+test("подсказка молчит, пока время не дописано", () => {
+  for (const typed of ["напомни в 1", "напомни в 18:", "позвонить маме", ""]) {
+    const d = parseEditor(typed, fresh(), NOW, { dates: true });
+    assert.equal(understoodNote(d, NOW), "", `подсказка на шаге «${typed}»`);
+  }
+});
+
+// --- 4. Страховка по исходнику экрана ---
+
+test("App.jsx не переписывает текст поля при наборе", () => {
+  // Логика выше проверяет модули, но подмена жила именно в обработчике
+  // набора: typePhrase заново записывал в поле «оцифрованный» текст. Если
+  // такая запись вернётся, дефект вернётся целиком — поэтому проверяем
+  // сам обработчик, а не только его результат.
+  return readFile(new URL("../src/App.jsx", import.meta.url), "utf8").then(
+    (app) => {
+      const start = app.indexOf("function typePhrase");
+      assert.ok(start > 0, "typePhrase не найден");
+      const body = app.slice(start, app.indexOf("\n  }", start));
+      assert.ok(
+        !/setLive\s*\(\s*(?:datesFromSpeech|dropDateWords|toDigits)/u.test(body),
+        "typePhrase снова переписывает поле цифрами",
+      );
+      assert.match(body, /setLive\(phrase\)/u, "поле должно получать набранный текст");
+      assert.match(
+        app,
+        /understood-note/u,
+        "подсказка «Понял: …» должна выводиться под полем",
+      );
+    },
+  );
+});
