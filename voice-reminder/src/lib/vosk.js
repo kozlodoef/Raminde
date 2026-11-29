@@ -10,14 +10,35 @@ import { registerPlugin } from "@capacitor/core";
 const VoskRecognition = registerPlugin("VoskRecognition");
 
 let prepared = null;
+/**
+ * Состояние движка: "idle" | "loading" | "ready" | "failed".
+ *
+ * Нужно, чтобы отличить «человек ничего не сказал» от «движок не загрузился»:
+ * в первом случае показывается обычное «речь не распознана», во втором —
+ * честная причина, иначе человек ищет проблему в микрофоне.
+ */
+let modelState = "idle";
 
-/** Готовит модель. Первый запуск копирует её из assets (~87 МБ). */
+export function voskModelState() {
+  return modelState;
+}
+
+/** Готовит модель в фоне. Первый запуск читает её из APK (~70 МБ). */
 export function prepareVosk() {
   if (!prepared) {
-    prepared = VoskRecognition.prepare().catch((error) => {
-      prepared = null;
-      throw error;
-    });
+    modelState = "loading";
+    prepared = VoskRecognition.prepare()
+      .then((result) => {
+        // Плагин отвечает сразу, не дожидаясь построения модели: сама загрузка
+        // идёт в нативном потоке. Готовность видна по полю ready.
+        modelState = result?.ready ? "ready" : "loading";
+        return result;
+      })
+      .catch((error) => {
+        modelState = "failed";
+        prepared = null;
+        throw error;
+      });
   }
   return prepared;
 }
@@ -25,6 +46,34 @@ export function prepareVosk() {
 /** Сбросить кэш готовности (для повторной попытки после ошибки). */
 export function resetVosk() {
   prepared = null;
+  modelState = "idle";
+}
+
+/**
+ * Сообщает, когда модель распознавания действительно построена.
+ *
+ * Зачем. Запись теперь начинается сразу, до готовности модели, и человек
+ * говорит, не видя текста. Без этой информации он решил бы, что приложение
+ * его не слышит. Получив сигнал, интерфейс убирает пояснение «готовится».
+ *
+ * Возвращает функцию отписки. Вызывается один раз за запуск приложения.
+ */
+export function onModelReady(callback) {
+  let handle = null;
+  let cancelled = false;
+  VoskRecognition.addListener("modelReady", (event) => {
+    modelState = "ready";
+    callback?.(event || {});
+  })
+    .then((h) => {
+      if (cancelled) h.remove().catch(() => {});
+      else handle = h;
+    })
+    .catch(() => {});
+  return () => {
+    cancelled = true;
+    handle?.remove?.().catch(() => {});
+  };
 }
 
 /**
@@ -54,9 +103,19 @@ export function warmUpRecognition() {
 /**
  * Запускает распознавание до явной остановки.
  * onInterim(text) получает накопленный текст по мере распознавания.
+ *
+ * Записи не нужно ждать модель. Раньше здесь стояло `await prepareVosk()`:
+ * микрофон открывался только после построения модели (~10 секунд на слабом
+ * телефоне), а всё сказанное в эти секунды пропадало. Кнопка при этом уже
+ * показывала «Готово», и человек говорил в выключенный микрофон.
+ *
+ * Теперь микрофон открывается сразу. Нативная сторона сама дождётся модели в
+ * потоке распознавания и обработает накопленные фрагменты — в том порядке, в
+ * каком их сказали. Подготовка модели по-прежнему запускается в фоне, чтобы
+ * она началась как можно раньше.
  */
 export async function startVosk({ onInterim, onEnd, onError, onStart } = {}) {
-  await prepareVosk();
+  prepareVosk().catch(() => {});
 
   // Показ речи, которая ещё не закончилась, идёт до момента остановки.
   //

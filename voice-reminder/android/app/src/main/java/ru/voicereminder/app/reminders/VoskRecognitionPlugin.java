@@ -23,6 +23,7 @@ import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -178,9 +179,56 @@ public class VoskRecognitionPlugin extends Plugin {
     private static final int MIN_ALIVE_RMS = 5;
     private static final int PROBE_MS = 150;
 
+    // --- Ожидание модели при записи ---
+    /**
+     * Сколько распознавание готово ждать построения модели.
+     *
+     * Микрофон открывается сразу по нажатию «Начать», а модель (~70 МБ) на
+     * слабом телефоне строится около 10 секунд. Всё сказанное в эти секунды
+     * не теряется: звук копится во фрагментах, а распознавание ждёт модель в
+     * отдельном потоке. Предел нужен на случай, если модель вообще не
+     * построится: запись не должна висеть вечно.
+     */
+    private static final long MODEL_WAIT_MS = 25000;
+    /**
+     * Сколько ждать, если модель никто не грузит.
+     *
+     * Загрузка не начиналась (или уже упала): держать очередь распознавания
+     * незачем. Короткая пауза нужна только чтобы не пропустить момент, когда
+     * загрузка вот-вот начнётся.
+     */
+    private static final long MODEL_ABSENT_GRACE_MS = 1500;
+
     private OfflineRecognizer recognizer;
     private Thread loadThread;
     private volatile boolean loading = false;
+
+    /**
+     * Ожидание готовности модели.
+     *
+     * modelReady — «модель готова или попытка закончилась», modelFailed и
+     * modelError — чем именно закончилась. По этим полям поток распознавания
+     * понимает, дождался он модели или она не построится вовсе.
+     */
+    private volatile java.util.concurrent.CountDownLatch modelReady;
+    private volatile boolean modelFailed = false;
+    private volatile String modelError = null;
+    /** Замер холодного старта: сколько строилась модель, мс. */
+    private volatile long modelLoadStartedAt = 0;
+    private volatile long modelLoadedAt = 0;
+    private volatile long modelLoadMs = 0;
+
+    /**
+     * Номер текущей сессии записи.
+     *
+     * Нужен, чтобы брошенные задачи распознавания не дописали текст в новую
+     * запись. Кусок звука попадает в очередь раньше, чем человек нажимает
+     * «Готово», а модель в это время может ещё строиться: задача дождётся её
+     * и распознает кусок уже после того, как запись отменена. Без номера
+     * такой «призрак» вернул бы в поле текст прошлой попытки.
+     */
+    private final java.util.concurrent.atomic.AtomicInteger sessionId =
+        new java.util.concurrent.atomic.AtomicInteger(0);
 
     private AudioRecord audioRecord;
     private Thread captureThread;
@@ -258,22 +306,46 @@ public class VoskRecognitionPlugin extends Plugin {
      */
     @PluginMethod
     public void prepare(PluginCall call) {
-        loadModel(call);
-    }
-
-    private void loadModel(PluginCall call) {
         if (recognizer != null) {
             JSObject ready = new JSObject();
             ready.put("ready", true);
             call.resolve(ready);
             return;
         }
+        // Отвечаем сразу: ожидание модели больше не блокирует вызывающую
+        // сторону. Запись начинается без неё, а распознавание дождётся модели
+        // в своём потоке (см. awaitRecognizer).
+        ensureModelLoading();
+        JSObject result = new JSObject();
+        result.put("ready", false);
+        result.put("loading", true);
+        call.resolve(result);
+    }
+
+    /**
+     * Начинает загрузку модели, если она ещё не идёт и не готова.
+     *
+     * Раньше построение модели шло только внутри prepare() и start()
+     * отказывался работать до её готовности («model-not-ready»). Из-за этого
+     * микрофон открывался лишь через ~10 секунд после нажатия «Начать», а
+     * сказанное в эти секунды пропадало. Теперь загрузка — отдельный процесс:
+     * микрофон открывается сразу, распознавание ждёт модель.
+     *
+     * Повторный вызов безопасен и нужен: если первая попытка упала, следующая
+     * запись попробует загрузить модель заново.
+     */
+    private void ensureModelLoading() {
         synchronized (this) {
-            if (loading) {
-                call.reject("model-loading");
-                return;
-            }
+            if (recognizer != null || loading) return;
             loading = true;
+            modelFailed = false;
+            modelError = null;
+            modelLoadStartedAt = System.currentTimeMillis();
+            modelLoadedAt = 0;
+            modelLoadMs = 0;
+            // Каждая попытка получает свой счётчик: те, кто ждёт модель,
+            // должны проснуться именно от этой попытки, а не от прошлой.
+            modelReady = new CountDownLatch(1);
         }
         loadThread = new Thread(() -> {
             try {
@@ -321,23 +393,109 @@ public class VoskRecognitionPlugin extends Plugin {
 
                 recognizer = new OfflineRecognizer(getContext().getAssets(), config);
                 Log.i(TAG, "sherpa-onnx model loaded from assets");
-
-                JSObject result = new JSObject();
-                result.put("ready", true);
-                result.put("sampleRate", SAMPLE_RATE);
-                result.put("engine", "sherpa-onnx zipformer-ru");
-                result.put("hotwords", hotwords);
-                call.resolve(result);
+                modelLoadedAt = System.currentTimeMillis();
+                modelLoadMs = modelLoadedAt - modelLoadStartedAt;
+                Log.i(TAG, "model ready in " + modelLoadMs + " ms");
+                // Сообщаем веб-части, что модель готова: с этого момента
+                // расшифровка начнёт появляться. Запись при этом уже идёт —
+                // она не ждала модели.
+                try {
+                    JSObject payload = new JSObject();
+                    payload.put("loadMs", modelLoadMs);
+                    notifyListeners("modelReady", payload);
+                } catch (Exception ignored) {}
             } catch (Exception e) {
                 Log.e(TAG, "model load failed", e);
-                call.reject("model-error: " + e.getMessage());
+                synchronized (this) {
+                    modelFailed = true;
+                    modelError = String.valueOf(e.getMessage());
+                }
             } finally {
                 synchronized (this) {
                     loading = false;
                 }
+                // Будильник ожидающих: они проверят recognizer и modelFailed сама.
+                CountDownLatch latch = modelReady;
+                if (latch != null) latch.countDown();
             }
         }, "speech-model-loader");
         loadThread.start();
+    }
+
+    /**
+     * Отдаёт готовый распознаватель, при необходимости дождавшись модели.
+     *
+     * Вызывается только из потоков распознавания — никогда из главного:
+     * ожидание длится секунды.
+     *
+     * Зачем ждать здесь, а не отказывать. Пока модель строится, микрофон уже
+     * пишет, и звук копится фрагментами. Достаточно дождаться модели — и все
+     * эти фрагменты распознаются подряд, в том же порядке, как их сказали.
+     * Раньше такие фрагменты просто выбрасывались, потому что распознаватель
+     * был null, — и первая фраза исчезала.
+     *
+     * Возвращает null, если модели не будет: тогда вызывающий тихо выходит,
+     * запись продолжается и «Готово» вернёт пустой текст, как и раньше при
+     * недоступной модели.
+     */
+    private OfflineRecognizer awaitRecognizer() {
+        if (recognizer != null) return recognizer;
+
+        CountDownLatch latch = waitForModel();
+        if (latch == null) return recognizer;
+
+        OfflineRecognizer ready = recognizer;
+        if (ready == null) {
+            Log.w(TAG, "recognizer not available: failed=" + modelFailed
+                + " error=" + modelError);
+        }
+        return ready;
+    }
+
+    /**
+     * Ждёт готовности модели, если она ещё строится. Возвращает счётчик,
+     * которого дождались (или null, если ждать было нечего).
+     *
+     * Общий помощник для распознавания и для остановки записи: и там, и там
+     * надо не пропустить фрагменты, поставленные в очередь до готовности модели.
+     */
+    private CountDownLatch waitForModel() {
+        CountDownLatch latch;
+        synchronized (this) {
+            latch = modelReady;
+        }
+        // Загрузку никто не начинал (или она уже закончилась неудачей) —
+        // начинаем, раз человек уже говорит.
+        if (latch == null) {
+            ensureModelLoading();
+            synchronized (this) {
+                latch = modelReady;
+            }
+        }
+        if (latch == null) return null;
+        if (latch.getCount() == 0) return latch;
+        try {
+            latch.await(MODEL_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return latch;
+    }
+
+    /**
+     * Сколько ещё ждать модель. Для остановки записи: она не должна висеть
+     * дольше, чем человек готов ждать после нажатия «Готово».
+     */
+    private long modelWaitRemainingMs() {
+        CountDownLatch latch;
+        long started;
+        synchronized (this) {
+            latch = modelReady;
+            started = modelLoadStartedAt;
+        }
+        if (latch == null || latch.getCount() == 0) return 0;
+        long waited = System.currentTimeMillis() - started;
+        return Math.max(0, MODEL_WAIT_MS - waited);
     }
 
     /**
@@ -466,10 +624,10 @@ public class VoskRecognitionPlugin extends Plugin {
     }
 
     private void beginCapture(PluginCall call) {
-        if (recognizer == null) {
-            call.reject("model-not-ready");
-            return;
-        }
+        // Модель может быть ещё не готова: её построение занимает около
+        // 10 секунд на слабом телефоне. Микрофон всё равно открываем сразу —
+        // иначе человек говорит в выключенный микрофон и первая попытка
+        // пропадает. Распознавание дождётся модели (см. awaitRecognizer).
         if (running.get()) {
             call.reject("already-running");
             return;
@@ -478,6 +636,9 @@ public class VoskRecognitionPlugin extends Plugin {
             call.reject("model-assets-missing");
             return;
         }
+        // Новая сессия: задачи распознавания прошлой больше не пишут текст.
+        sessionId.incrementAndGet();
+        if (recognizer == null) ensureModelLoading();
 
         accumulated.setLength(0);
         synchronized (segments) {
@@ -679,18 +840,22 @@ public class VoskRecognitionPlugin extends Plugin {
      */
     private void enqueueDecode(float[] audio) {
         if (audio == null || audio.length < SAMPLE_RATE / 4) return;
+        // Фрагмент принадлежит той записи, во время которой его прочитали.
+        // Снимок номера делаем здесь, в потоке чтения: к моменту, когда
+        // задача дождётся модели, запись уже может быть другой.
+        final int session = sessionId.get();
         java.util.concurrent.ExecutorService executor = decodeExecutor;
         if (executor == null || executor.isShutdown()) {
             // Очереди нет (запись уже остановлена) — распознаём на месте, чтобы
             // последняя фраза не потерялась.
-            recognizeSegment(audio);
+            recognizeSegment(audio, session);
             return;
         }
         pendingDecodes.incrementAndGet();
         try {
             executor.execute(() -> {
                 try {
-                    recognizeSegment(audio);
+                    recognizeSegment(audio, session);
                 } finally {
                     pendingDecodes.decrementAndGet();
                 }
@@ -726,16 +891,21 @@ public class VoskRecognitionPlugin extends Plugin {
         synchronized (segments) {
             segmentsAtSnapshot = segments.size();
         }
+        final int session = sessionId.get();
         try {
             executor.execute(() -> {
                 try {
-                    if (recognizer == null || !running.get()) return;
+                    if (!running.get()) return;
+                    // Показ тоже ждёт модель: в первые секунды записи она ещё
+                    // строится, и раньше такой кусок просто пропадал.
+                    OfflineRecognizer engine = awaitRecognizer();
+                    if (engine == null || session != sessionId.get()) return;
                     if (segmentRms(snapshot) < MIN_SEGMENT_RMS) return;
-                    OfflineStream stream = recognizer.createStream();
+                    OfflineStream stream = engine.createStream();
                     try {
                         stream.acceptWaveform(snapshot, SAMPLE_RATE);
-                        recognizer.decode(stream);
-                        String text = recognizer.getResult(stream).getText().trim();
+                        engine.decode(stream);
+                        String text = engine.getResult(stream).getText().trim();
                         if (text.isEmpty() || !isPlausible(text)) return;
                         if (text.equals(interimText)) return;
                         String preview;
@@ -764,7 +934,11 @@ public class VoskRecognitionPlugin extends Plugin {
 
     /** Распознаёт один фрагмент и дописывает текст к общему результату. */
     private void recognizeSegment(float[] audio) {
-        if (recognizer == null || audio.length < SAMPLE_RATE / 4) return;
+        recognizeSegment(audio, sessionId.get());
+    }
+
+    private void recognizeSegment(float[] audio, int session) {
+        if (audio.length < SAMPLE_RATE / 4) return;
 
         // Проверяем, что во фрагменте действительно была речь.
         //
@@ -775,12 +949,21 @@ public class VoskRecognitionPlugin extends Plugin {
         // всё равно выдаст что-нибудь, и это «что-нибудь» попадёт в текст.
         if (segmentRms(audio) < MIN_SEGMENT_RMS) return;
 
+        // Модель может ещё строиться: микрофон пишет с первой секунды, и это
+        // нормально. Дожидаемся её здесь, в потоке распознавания, а не
+        // выбрасываем сказанное.
+        OfflineRecognizer engine = awaitRecognizer();
+        if (engine == null) return;
+        // Пока ждали модель, человек мог нажать «Готово» и начать заново.
+        // Текст прошлой попытки в новую запись не пускаем.
+        if (session != sessionId.get()) return;
+
         long t0 = System.nanoTime();
-        OfflineStream stream = recognizer.createStream();
+        OfflineStream stream = engine.createStream();
         try {
             stream.acceptWaveform(audio, SAMPLE_RATE);
-            recognizer.decode(stream);
-            String text = recognizer.getResult(stream).getText().trim();
+            engine.decode(stream);
+            String text = engine.getResult(stream).getText().trim();
             decodeMsTotal += (System.nanoTime() - t0) / 1_000_000;
             if (!text.isEmpty() && isPlausible(text)) {
                 synchronized (segments) {
@@ -1044,26 +1227,46 @@ public class VoskRecognitionPlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        JSObject result = new JSObject();
-        result.put("text", shutdown());
-        call.resolve(result);
+        // Останавливаем запись вне главного потока: ожидание модели и очереди
+        // распознавания может занять секунды, а интерфейс в это время должен
+        // оставаться живым — иначе нажатие «Готово» выглядит как зависание.
+        Thread worker = new Thread(() -> {
+            JSObject result = new JSObject();
+            result.put("text", shutdown(true));
+            result.put("modelLoadMs", modelLoadMs);
+            call.resolve(result);
+        }, "speech-stop");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     @PluginMethod
     public void abort(PluginCall call) {
-        shutdown();
-        synchronized (accumulated) {
-            accumulated.setLength(0);
-        }
-        synchronized (segments) {
-            segments.clear();
-        }
-        JSObject result = new JSObject();
-        result.put("text", "");
-        call.resolve(result);
+        // Отмена — это «забудь всё»: ждать модель и досчитывать очередь
+        // незачем. Номер сессии меняем до остановки, чтобы уже начатые
+        // задачи распознавания не дописали текст.
+        sessionId.incrementAndGet();
+        Thread worker = new Thread(() -> {
+            shutdown(false);
+            // Меняем номер ещё раз уже после остановки: пока она шла, цикл
+            // чтения мог поставить в очередь последний фрагмент. Его текст
+            // тоже не должен попасть в следующую запись.
+            sessionId.incrementAndGet();
+            synchronized (accumulated) {
+                accumulated.setLength(0);
+            }
+            synchronized (segments) {
+                segments.clear();
+            }
+            JSObject result = new JSObject();
+            result.put("text", "");
+            call.resolve(result);
+        }, "speech-abort");
+        worker.setDaemon(true);
+        worker.start();
     }
 
-    private String shutdown() {
+    private String shutdown(boolean waitForText) {
         running.set(false);
         try {
             if (audioRecord != null) {
@@ -1076,6 +1279,17 @@ public class VoskRecognitionPlugin extends Plugin {
             if (captureThread != null) captureThread.join(2500);
         } catch (InterruptedException ignored) {}
         captureThread = null;
+        if (!waitForText) {
+            synchronized (accumulated) {
+                return accumulated.toString().trim();
+            }
+        }
+        // Если человек сказал фразу и сразу нажал «Готово», пока модель ещё
+        // строилась, эти фрагменты уже в очереди и ждут её. Дожидаемся модели
+        // (не дольше остатка общего предела), иначе «Готово» вернуло бы текст
+        // без сказанного — ровно та потеря, из-за которой приходилось
+        // нажимать «Начать» второй раз.
+        if (pendingDecodes.get() > 0) waitForModel();
         // Дожидаемся очереди распознавания: последняя фраза могла быть уже
         // прочитана из микрофона, но ещё не распознана. Без этого ожидания
         // «Готово» вернуло бы текст без последних слов.
@@ -1093,7 +1307,12 @@ public class VoskRecognitionPlugin extends Plugin {
      * случае просто не попадёт в результат, но сохранение не сорвётся.
      */
     private void waitForDecodes() {
-        long deadline = System.currentTimeMillis() + 4000;
+        // Предел общий с ожиданием модели: если распознавание стоит из-за
+        // строящейся модели, ждать надо столько же, сколько на неё отведено,
+        // а не 4 секунды. Иначе «Готово» обрывало ожидание раньше, чем модель
+        // успевала построиться.
+        long budget = Math.max(4000, modelWaitRemainingMs());
+        long deadline = System.currentTimeMillis() + budget;
         while (pendingDecodes.get() > 0 && System.currentTimeMillis() < deadline) {
             try {
                 Thread.sleep(25);
