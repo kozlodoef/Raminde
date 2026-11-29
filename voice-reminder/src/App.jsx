@@ -102,6 +102,11 @@ export default function App() {
     [creating, setCreating] = useState(false),
     [voice, setVoice] = useState("idle"),
     [live, setLive] = useState(""),
+    // Поле ввода правил сам человек (или диктовка). Пока это false, в поле
+    // показывается фраза из черновика — так открывается правка сохранённого
+    // напоминания. Как только человек начал набирать, источник истины — live:
+    // иначе после стирания всех слов поле на миг возвращало прежнюю фразу.
+    [typed, setTyped] = useState(false),
     // message — только про сбой: он всплывает пузырём поверх экрана.
     [message, setMessage] = useState(""),
     // note — спокойное пояснение под полем ввода. Пузыря не заслуживает:
@@ -404,6 +409,10 @@ export default function App() {
     const valid = () => mounted.current && gate.current.valid(token);
     starting.current = true;
     setVoice("starting");
+    // Диктовка сама ведёт поле: пока она идёт, показываем её расшифровку
+    // (цифрами — так дату и время легче проверить глазами), а не фразу из
+    // черновика.
+    setTyped(true);
     setLive("");
     setMessage("");
     try {
@@ -454,6 +463,10 @@ export default function App() {
         applyTranscript(text);
         return true;
       }
+      // Речь не дала текста. Если в черновике уже что-то есть (человек правил
+      // сохранённое напоминание), возвращаем показ из черновика: пустое поле
+      // выглядело бы так, будто текст пропал.
+      if (draftRef.current?.phrase || draftRef.current?.text) setTyped(false);
       return false;
     } catch (e) {
       if (valid())
@@ -557,6 +570,7 @@ export default function App() {
     // назад в разбор, и «каждый понедельник» превращался в разовое
     // «каждый 30.11». Теперь понятые дата и время видны строкой под полем
     // (understoodNote), а сам текст поля не трогается до «Готово».
+    setTyped(true);
     setLive(phrase);
     setCreating(!!phrase.trim());
     setMessage("");
@@ -654,6 +668,8 @@ export default function App() {
     setNote("");
     setLive("");
     setEditing(null);
+    // Поле снова показывает черновик: своего текста у человека в нём нет.
+    setTyped(false);
   }
   /**
    * Убирает одно срабатывание, не трогая остальные даты.
@@ -976,6 +992,8 @@ export default function App() {
       setNote(dateNote(current));
       setMessage("");
       setEditing(null);
+      // Напоминание сохранено, поле очищается — своего текста в нём нет.
+      setTyped(false);
     } catch (e) {
       setCreating(false);
       setMessage(e.message);
@@ -1009,6 +1027,9 @@ export default function App() {
       dateConflict: null,
     });
     setLive("");
+    // Открываем правку сохранённого: в поле показывается фраза из черновика,
+    // пока человек не тронул его сам.
+    setTyped(false);
     setEditing(r.id);
     setTab("home");
     if (r.schedule.kind === "dates") setMonth(r.schedule.dates[0].slice(0, 7));
@@ -1097,7 +1118,7 @@ export default function App() {
               <textarea
                 id="event-text"
                 ref={editorRef}
-                value={live || editorPhrase(draft)}
+                value={typed ? live : editorPhrase(draft)}
                 readOnly={voiceActive || busy}
                 spellCheck="true"
                 style={editorFont ? { fontSize: editorFont + "px" } : undefined}
