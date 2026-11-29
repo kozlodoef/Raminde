@@ -62,6 +62,16 @@ export async function startVosk({ onInterim, onEnd, onError, onStart } = {}) {
     onInterim?.(event.text || "");
   });
 
+  // Показ речи, которая ещё не закончилась.
+  //
+  // Событие "partial" приходит только за закрытый фрагмент — то есть после
+  // паузы. Пока человек говорит без пауз, в поле не появлялось ничего, и
+  // расшифровка выглядела мелькнувшей в самом конце. Отдельное событие
+  // приходит по мере речи; в итоговый текст оно не попадает.
+  const preview = await VoskRecognition.addListener("partialPreview", (event) => {
+    onInterim?.(event.text || "");
+  });
+
   let finish = null;
   const result = new Promise((resolve) => {
     finish = resolve;
@@ -75,6 +85,7 @@ export async function startVosk({ onInterim, onEnd, onError, onStart } = {}) {
 
   const cleanup = async () => {
     await listener.remove().catch(() => {});
+    await preview.remove().catch(() => {});
     onEnd?.();
   };
 

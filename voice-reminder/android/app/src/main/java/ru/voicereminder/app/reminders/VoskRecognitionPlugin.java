@@ -101,6 +101,24 @@ public class VoskRecognitionPlugin extends Plugin {
     /** Самый короткий фрагмент: щелчки и кашель не отправляем. */
     private static final long MIN_SEGMENT_MS = 350;
 
+    // --- Показ ещё не законченной речи ---
+    /**
+     * Как часто распознавать накопленный, но ещё не закрытый фрагмент.
+     *
+     * Зачем. Модель offline: она отдаёт текст только за_законченный_ фрагмент,
+     * то есть после паузы. Пока человек говорит без пауз, в поле ввода не
+     * появлялось ничего — расшифровка приходила одним куском в самом конце, а
+     * сразу за ней «Готово» очищало поле. Снаружи это выглядело так, будто
+     * расшифровка мелькнула на долю секунды.
+     *
+     * Теперь растущий фрагмент распознаётся заранее, и человек видит текст по
+     * мере речи. Это только показ: в итоговую расшифровку такие куски не
+     * попадают — их перезапишет обычный разбор закрытого фрагмента.
+     */
+    private static final long INTERIM_INTERVAL_MS = 900;
+    /** Раньше этого срока показывать нечего: во фрагменте ещё нет фразы. */
+    private static final long INTERIM_MIN_SEGMENT_MS = 700;
+
     // --- Выравнивание громкости ---
     /** Уровень, к которому подтягивается речь (среднеквадратичный). */
     private static final double TARGET_RMS = 3600.0;
@@ -190,6 +208,37 @@ public class VoskRecognitionPlugin extends Plugin {
     private volatile int skippedQuiet = 0;
     /** Сколько фрагментов распознано и отброшено как неправдоподобные. */
     private volatile int skippedImplausible = 0;
+
+    /**
+     * Показ растущего фрагмента идёт в отдельном потоке.
+     *
+     * Распознавание куска длиной в несколько секунд занимает заметное время.
+     * Если делать это прямо в цикле чтения микрофона, поток перестаёт забирать
+     * звук, и часть речи теряется — то есть показ текста испортил бы сам текст.
+     * Поэтому копия фрагмента уходит в этот поток, а чтение продолжается.
+     */
+    private java.util.concurrent.ExecutorService interimExecutor;
+    private final AtomicBoolean interimBusy = new AtomicBoolean(false);
+    /** Текст последнего показанного куска; в итоговый результат не идёт. */
+    private volatile String interimText = "";
+
+    /**
+     * Очередь распознавания: единственный рабочий поток на всю сессию записи.
+     *
+     * Зачем отдельный поток. Распознавание куска речи занимает сотни
+     * миллисекунд. Раньше оно шло прямо в цикле чтения микрофона: пока модель
+     * думала, звук из микрофона не забирался, и часть речи терялась. С
+     * появлением предварительного показа это стало бы ещё заметнее, поэтому
+     * теперь чтение микрофона и распознавание разведены: цикл только кладёт
+     * готовый кусок в очередь и сразу читает дальше.
+     *
+     * Поток один, поэтому куски распознаются в том же порядке, в каком были
+     * сказаны, и текст не перемешивается.
+     */
+    private java.util.concurrent.ExecutorService decodeExecutor;
+    /** Сколько закрытых кусков ждёт распознавания. */
+    private final java.util.concurrent.atomic.AtomicInteger pendingDecodes =
+        new java.util.concurrent.atomic.AtomicInteger(0);
 
     /** Была ли настоящая речь за последние 3 секунды. */
     private boolean speechSeenRecently() {
@@ -446,6 +495,27 @@ public class VoskRecognitionPlugin extends Plugin {
         lastRealSpeechAt = 0;
         skippedQuiet = 0;
         skippedImplausible = 0;
+        interimText = "";
+        pendingDecodes.set(0);
+
+        // Рабочий поток распознавания: один на сессию, куски идут по порядку.
+        if (decodeExecutor == null || decodeExecutor.isShutdown()) {
+            java.util.concurrent.ThreadFactory factory = r -> {
+                Thread t = new Thread(r, "speech-decode");
+                t.setDaemon(true);
+                return t;
+            };
+            decodeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(factory);
+        }
+        if (interimExecutor == null || interimExecutor.isShutdown()) {
+            java.util.concurrent.ThreadFactory factory = r -> {
+                Thread t = new Thread(r, "speech-interim");
+                t.setDaemon(true);
+                return t;
+            };
+            interimExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(factory);
+        }
+        interimBusy.set(false);
 
         int minBuffer = AudioRecord.getMinBufferSize(
             SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
@@ -507,6 +577,8 @@ public class VoskRecognitionPlugin extends Plugin {
         // порога. По этой величине решаем, речь это или случайный всплеск.
         long speechMs = 0;
         byte[] buffer = new byte[1600]; // 50 мс
+        // Когда последний раз показывали растущий фрагмент.
+        long lastInterimAt = 0;
 
         try {
             while (running.get()) {
@@ -558,7 +630,7 @@ public class VoskRecognitionPlugin extends Plugin {
                         for (int i = 0; i < audio.length; i++) {
                             audio[i] = segment.get(i) / 32768.0f;
                         }
-                        recognizeSegment(audio);
+                        enqueueDecode(audio);
                     } else {
                         skippedQuiet++;
                     }
@@ -566,6 +638,20 @@ public class VoskRecognitionPlugin extends Plugin {
                     segmentStartAt = 0;
                     hasVoice = false;
                     speechMs = 0;
+                    lastInterimAt = 0;
+                } else if (hasVoice && segmentMs >= INTERIM_MIN_SEGMENT_MS
+                        && (now - lastInterimAt) >= INTERIM_INTERVAL_MS) {
+                    // Фрагмент ещё не закрыт, но человек уже что-то сказал —
+                    // показываем распознанное, чтобы текст появлялся по мере
+                    // речи, а не одним куском в конце. Копию делаем сразу:
+                    // рабочий поток не должен читать список, который
+                    // продолжает наполняться.
+                    lastInterimAt = now;
+                    float[] snapshot = new float[segment.size()];
+                    for (int i = 0; i < snapshot.length; i++) {
+                        snapshot[i] = segment.get(i) / 32768.0f;
+                    }
+                    enqueueInterim(snapshot);
                 }
             }
         } catch (Exception e) {
@@ -581,7 +667,88 @@ public class VoskRecognitionPlugin extends Plugin {
             for (int i = 0; i < audio.length; i++) {
                 audio[i] = segment.get(i) / 32768.0f;
             }
+            enqueueDecode(audio);
+        }
+    }
+
+    /**
+     * Кладёт закрытый фрагмент в очередь распознавания.
+     *
+     * Возврат управления мгновенный: цикл чтения микрофона не должен ждать,
+     * пока модель обработает предыдущий кусок, иначе звук теряется.
+     */
+    private void enqueueDecode(float[] audio) {
+        if (audio == null || audio.length < SAMPLE_RATE / 4) return;
+        java.util.concurrent.ExecutorService executor = decodeExecutor;
+        if (executor == null || executor.isShutdown()) {
+            // Очереди нет (запись уже остановлена) — распознаём на месте, чтобы
+            // последняя фраза не потерялась.
             recognizeSegment(audio);
+            return;
+        }
+        pendingDecodes.incrementAndGet();
+        try {
+            executor.execute(() -> {
+                try {
+                    recognizeSegment(audio);
+                } finally {
+                    pendingDecodes.decrementAndGet();
+                }
+            });
+        } catch (Exception e) {
+            pendingDecodes.decrementAndGet();
+            Log.w(TAG, "decode queue rejected, decoding inline", e);
+            recognizeSegment(audio);
+        }
+    }
+
+    /**
+     * Показывает растущий фрагмент, не дожидаясь паузы.
+     *
+     * Текст уходит отдельным событием "partialPreview" и в итоговую
+     * расшифровку не попадает: человек видит, что его слышат, а окончательный
+     * текст по-прежнему собирается только из закрытых фрагментов.
+     *
+     * Если предыдущий показ ещё считается, новый кусок пропускаем: показывать
+     * устаревшее хуже, чем показать на полсекунды позже.
+     */
+    private void enqueueInterim(float[] audio) {
+        java.util.concurrent.ExecutorService executor = interimExecutor;
+        if (executor == null || executor.isShutdown()) return;
+        if (!interimBusy.compareAndSet(false, true)) return;
+        final float[] snapshot = audio;
+        try {
+            executor.execute(() -> {
+                try {
+                    if (recognizer == null || !running.get()) return;
+                    if (segmentRms(snapshot) < MIN_SEGMENT_RMS) return;
+                    OfflineStream stream = recognizer.createStream();
+                    try {
+                        stream.acceptWaveform(snapshot, SAMPLE_RATE);
+                        recognizer.decode(stream);
+                        String text = recognizer.getResult(stream).getText().trim();
+                        if (text.isEmpty() || !isPlausible(text)) return;
+                        if (text.equals(interimText)) return;
+                        interimText = text;
+                        String preview;
+                        synchronized (segments) {
+                            preview = String.join(" ", segments);
+                        }
+                        preview = preview.isEmpty() ? text : preview + " " + text;
+                        JSObject payload = new JSObject();
+                        payload.put("text", preview);
+                        notifyListeners("partialPreview", payload);
+                    } finally {
+                        try { stream.release(); } catch (Exception ignored) {}
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "interim decode failed: " + e.getMessage());
+                } finally {
+                    interimBusy.set(false);
+                }
+            });
+        } catch (Exception e) {
+            interimBusy.set(false);
         }
     }
 
@@ -899,8 +1066,34 @@ public class VoskRecognitionPlugin extends Plugin {
             if (captureThread != null) captureThread.join(2500);
         } catch (InterruptedException ignored) {}
         captureThread = null;
+        // Дожидаемся очереди распознавания: последняя фраза могла быть уже
+        // прочитана из микрофона, но ещё не распознана. Без этого ожидания
+        // «Готово» вернуло бы текст без последних слов.
+        waitForDecodes();
         synchronized (accumulated) {
             return accumulated.toString().trim();
+        }
+    }
+
+    /**
+     * Ждёт, пока рабочий поток распознает всё, что успел прочитать микрофон.
+     *
+     * Ограничение по времени обязательно: если модель по какой-то причине
+     * зависла, приложение не должно встать намертво. Остаток текста в этом
+     * случае просто не попадёт в результат, но сохранение не сорвётся.
+     */
+    private void waitForDecodes() {
+        long deadline = System.currentTimeMillis() + 4000;
+        while (pendingDecodes.get() > 0 && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (pendingDecodes.get() > 0) {
+            Log.w(TAG, "decode queue still busy: " + pendingDecodes.get());
         }
     }
 
