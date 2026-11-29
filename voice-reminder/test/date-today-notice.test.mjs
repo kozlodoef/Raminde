@@ -61,24 +61,24 @@ test("бесплатная версия: отмеченная дата важн�
 
 test("сообщение про сегодня появляется, если дату не выбирали", () => {
   const { draft } = run("купить хлеб в обед", FREE);
-  assert.equal(dateNote(draft), "Напоминание записано на сегодня.");
+  assert.equal(dateNote(draft, NOW), "Напоминание записано на сегодня.");
 });
 
 test("сказанное «сегодня» даёт то же сообщение", () => {
   const { draft } = run("сегодня в 18:00 ужин", FREE);
-  assert.equal(dateNote(draft), "Напоминание записано на сегодня.");
+  assert.equal(dateNote(draft, NOW), "Напоминание записано на сегодня.");
 });
 
 test("сообщение про сегодня предлагает календарь, если сказали «завтра»", () => {
   const { draft } = run("завтра в 20:00 полить", FREE);
-  const note = dateNote(draft);
+  const note = dateNote(draft, NOW);
   assert.match(note, /записано на сегодня/);
   assert.match(note, /календаре/);
 });
 
 test("сообщения нет, если дату отметили на календаре", () => {
   const { draft } = run("в 20:00 полить", FREE, ["2026-12-05"]);
-  assert.equal(dateNote(draft), "");
+  assert.equal(dateNote(draft, NOW), "");
 });
 
 // --- Дата, названная словами: подпись не должна говорить «сегодня» ---
@@ -91,13 +91,13 @@ test("сообщения нет, если дату отметили на кал�
 test("сказанное «завтра» не даёт подписи «записано на сегодня»", () => {
   const { draft, schedule } = run("завтра в 20:00 полить цветы", PAID);
   assert.deepEqual(schedule.dates, ["2026-11-25"]);
-  assert.equal(dateNote(draft), "", "подпись противоречит дате напоминания");
+  assert.equal(dateNote(draft, NOW), "", "подпись противоречит дате напоминания");
 });
 
 test("названная числом дата не даёт подписи «записано на сегодня»", () => {
   const { draft, schedule } = run("пятнадцатого декабря в 12:00 оплатить", PAID);
   assert.deepEqual(schedule.dates, ["2026-12-15"]);
-  assert.equal(dateNote(draft), "");
+  assert.equal(dateNote(draft, NOW), "");
 });
 
 test("подпись про сегодня остаётся, когда дату правда не называли", () => {
@@ -105,7 +105,7 @@ test("подпись про сегодня остаётся, когда дату
   // даты нет — напоминание встаёт на сегодня, и об этом надо сказать.
   const { draft, schedule } = run("в 20:00 полить цветы", PAID);
   assert.deepEqual(schedule.dates, ["2026-11-24"]);
-  assert.equal(dateNote(draft), "Напоминание записано на сегодня.");
+  assert.equal(dateNote(draft, NOW), "Напоминание записано на сегодня.");
 });
 
 test("разовое и повторяющееся правило не получает подписи про сегодня", () => {

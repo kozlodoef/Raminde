@@ -8,6 +8,7 @@ import {
   zone,
   pad,
   hasPastOccurrence,
+  nextDateForTimes,
   PAST_TIME_MESSAGE,
 } from "./calendar.js";
 import { parseIntent, scoreConfidence, CONFIDENCE_THRESHOLD } from "./intent.js";
@@ -511,9 +512,17 @@ export function parseGroup(phrase, selectedDates = [], now = new Date(), options
     dateSpoken && parsed.schedule.at
       ? localDate(new Date(parsed.schedule.at))
       : null;
+  // Фраза без даты: день считается по ближайшему будущему срабатыванию
+  // (nextDateForTimes), а не «сегодня любой ценой». Раньше напоминание
+  // вставало на сегодня даже тогда, когда время уже прошло: «в девять утра»,
+  // сказанное в 12:47, молча уходило в прошлое, и приложение ругалось
+  // «Проверьте время/дату!» — хотя человек просто назвал время. Так же
+  // поступают Siri и Google: время без даты переносится на ближайший день.
+  // Названную дату («завтра», «в пятницу») это не трогает: там день решает
+  // человек, а не мы.
   const dates = selectedDates.length
     ? [...selectedDates]
-    : [spokenDate || localDate(now)];
+    : [spokenDate || nextDateForTimes(now, times)];
   const issues = parsed.issues.filter(
     (e) =>
       !e.includes("время") &&
@@ -577,7 +586,7 @@ export function buildGroup(
           kind: "dates",
           dates: draft.dates?.length
             ? [...new Set(draft.dates)].sort()
-            : [localDate(new Date(now))],
+            : [nextDateForTimes(new Date(now), draft.times || [])],
           times: [...new Set(draft.times || [])].sort(),
         };
   if (schedule.kind === "dates") {

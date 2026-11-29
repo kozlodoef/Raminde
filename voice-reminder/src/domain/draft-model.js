@@ -7,6 +7,7 @@ import {
   localDate,
   pad,
   hasPastOccurrence,
+  nextDateForTimes,
   PAST_TIME_MESSAGE,
   describe,
 } from "./calendar.js";
@@ -44,7 +45,7 @@ export const blank = (index = 0) => ({
  * отметил, напоминание встаёт на сегодня — и об этом надо сказать, иначе
  * сказанное «завтра» останется у него в голове, а сработает сегодня.
  */
-export function dateNote(draft) {
+export function dateNote(draft, now = new Date()) {
   // Собираем даты из всех мест, где человек их задал, а не берём первое
   // непустое: пустой массив — тоже «истинное» значение, и если дата пришла
   // из речи (она лежит в dates), первой оказывалась пустая selectedDates.
@@ -52,9 +53,10 @@ export function dateNote(draft) {
   // «записано на сегодня», хотя напоминание стояло на завтра.
   //
   // schedule.dates сюда НЕ входит: когда дату не называли и не отмечали,
-  // parseGroup кладёт туда сегодняшний день как запасной — и пояснение
-  // «записано на сегодня» пропало бы именно в том случае, для которого оно
-  // и написано.
+  // parseGroup кладёт туда запасной день — и пояснение «записано на сегодня»
+  // пропало бы именно в том случае, для которого оно и написано. Но сам этот
+  // день теперь может быть и завтрашним (nextDateForTimes), и тогда назвать
+  // его всё равно нужно: см. plannedDay ниже.
   const chosen = [...(draft?.selectedDates || []), ...(draft?.dates || [])];
   if (chosen.length) return "";
   // Разовое («через час») и повторяющееся («каждый понедельник») правило
@@ -63,7 +65,19 @@ export function dateNote(draft) {
   const kind = draft?.schedule?.kind;
   if (kind === "once" || kind === "interval" || kind === "calendar") return "";
   const word = draft?.spokenDateWord;
-  if (word === "tomorrow" || word === "afterTomorrow")
+  const byCalendar = word === "tomorrow" || word === "afterTomorrow";
+  // День, который выбрал не человек, а правило «ближайшее будущее время».
+  // 29.11 в 12:47 фраза «в девять утра» встаёт на 30-е, и подпись «записано
+  // на сегодня» противоречила бы самому напоминанию. Называем день прямо.
+  const planned = (draft?.schedule?.dates || []).filter(Boolean);
+  const plannedDay = planned.length === 1 ? planned[0] : null;
+  if (plannedDay && plannedDay !== localDate(now)) {
+    const note = `напоминание записано на ${dateLabel(plannedDay)}.`;
+    return byCalendar
+      ? `Дата не выбрана, ${note} Чтобы перенести на другой день, отметьте его в календаре.`
+      : note[0].toUpperCase() + note.slice(1);
+  }
+  if (byCalendar)
     return "Дата не выбрана, напоминание записано на сегодня. Чтобы перенести на другой день, отметьте его в календаре.";
   return "Напоминание записано на сегодня.";
 }
@@ -219,7 +233,7 @@ export function understoodNote(current, now = new Date()) {
       ? current.dates
       : schedule?.dates?.length
         ? schedule.dates
-        : [];
+        : [nextDateForTimes(now, times)];
   const day = dates.length
     ? dates
         .slice(0, 3)
@@ -278,16 +292,18 @@ export function pastNotice(current, now = new Date(), options = {}) {
 
   if (!times.length) return "";
 
-  // Дата не названа и не отмечена — напоминание встанет на сегодня (так решает
-  // buildGroup). Поэтому проверяем то расписание, которое получится при
-  // сохранении: сегодняшний день плюс названное время.
+  // Дата не названа и не отмечена — напоминание встанет на ближайший день,
+  // когда это время ещё впереди (так решает nextDateForTimes в groups.js).
+  // «Ближайший», а не «сегодня»: время без даты, сказанное после полудня
+  // («в девять утра»), переносится на завтра, и предупреждать о прошлом
+  // не о чем. Если же день назван явно («сегодня в 10 утра») — он и берётся.
   const dates = current?.selectedDates?.length
     ? current.selectedDates
     : current?.dates?.length
       ? current.dates
       : schedule?.dates?.length
         ? schedule.dates
-        : [localDate(now)];
+        : [nextDateForTimes(now, times)];
 
   return hasPastOccurrence(
     {
