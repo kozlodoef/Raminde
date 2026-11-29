@@ -58,17 +58,25 @@ export function warmUpRecognition() {
 export async function startVosk({ onInterim, onEnd, onError, onStart } = {}) {
   await prepareVosk();
 
+  // Показ речи, которая ещё не закончилась, идёт до момента остановки.
+  //
+  // После «Готово» поле очищается, и поздний показ вернул бы в него текст
+  // «из ниоткуда». Поэтому, как только запись останавливают, новые показы
+  // игнорируются — ровно так же, как это делает sessionGate в App.jsx для
+  // поздних результатов распознавания.
+  let stopping = false;
+
   const listener = await VoskRecognition.addListener("partial", (event) => {
+    if (stopping) return;
     onInterim?.(event.text || "");
   });
 
-  // Показ речи, которая ещё не закончилась.
-  //
   // Событие "partial" приходит только за закрытый фрагмент — то есть после
   // паузы. Пока человек говорит без пауз, в поле не появлялось ничего, и
   // расшифровка выглядела мелькнувшей в самом конце. Отдельное событие
   // приходит по мере речи; в итоговый текст оно не попадает.
   const preview = await VoskRecognition.addListener("partialPreview", (event) => {
+    if (stopping) return;
     onInterim?.(event.text || "");
   });
 
@@ -84,6 +92,7 @@ export async function startVosk({ onInterim, onEnd, onError, onStart } = {}) {
   };
 
   const cleanup = async () => {
+    stopping = true;
     await listener.remove().catch(() => {});
     await preview.remove().catch(() => {});
     onEnd?.();
@@ -103,6 +112,7 @@ export async function startVosk({ onInterim, onEnd, onError, onStart } = {}) {
   return {
     promise,
     stop: async () => {
+      stopping = true;
       try {
         const stopped = await VoskRecognition.stop();
         settle(stopped?.text || "");
@@ -112,6 +122,7 @@ export async function startVosk({ onInterim, onEnd, onError, onStart } = {}) {
       }
     },
     abort: async () => {
+      stopping = true;
       try {
         await VoskRecognition.abort();
       } catch (_) {}

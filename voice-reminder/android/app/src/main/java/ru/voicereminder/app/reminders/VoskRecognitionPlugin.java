@@ -717,6 +717,15 @@ public class VoskRecognitionPlugin extends Plugin {
         if (executor == null || executor.isShutdown()) return;
         if (!interimBusy.compareAndSet(false, true)) return;
         final float[] snapshot = audio;
+        // Сколько закрытых фрагментов было на момент снимка. Если за время
+        // распознавания фрагмент успел закрыться, показывать этот снимок уже
+        // нельзя: он не содержит последних слов, и текст на экране откатился
+        // бы назад. Такой показ пропускаем — закрытый фрагмент уже отправил
+        // свой, полный текст.
+        final int segmentsAtSnapshot;
+        synchronized (segments) {
+            segmentsAtSnapshot = segments.size();
+        }
         try {
             executor.execute(() -> {
                 try {
@@ -729,11 +738,12 @@ public class VoskRecognitionPlugin extends Plugin {
                         String text = recognizer.getResult(stream).getText().trim();
                         if (text.isEmpty() || !isPlausible(text)) return;
                         if (text.equals(interimText)) return;
-                        interimText = text;
                         String preview;
                         synchronized (segments) {
+                            if (segments.size() != segmentsAtSnapshot) return;
                             preview = String.join(" ", segments);
                         }
+                        interimText = text;
                         preview = preview.isEmpty() ? text : preview + " " + text;
                         JSObject payload = new JSObject();
                         payload.put("text", preview);
