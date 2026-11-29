@@ -4,6 +4,7 @@ import {
   parseEditor,
   toggleEditorDate,
   sessionGate,
+  reviveDraft,
 } from "./domain/home-editor.js";
 import { toDigits } from "./domain/phrase-digits.js";
 import React, { useEffect, useRef, useState, useMemo } from "react";
@@ -98,7 +99,9 @@ export default function App() {
   const [state, setState] = useState(null),
     [tab, setTab] = useState("home"),
     [month, setMonth] = useState(localDate().slice(0, 7)),
-    [draft, setDraft] = useState(() => cachedDrafts().draft || blank()),
+    [draft, setDraft] = useState(() =>
+      reviveDraft(cachedDrafts().draft) || blank(),
+    ),
     [creating, setCreating] = useState(false),
     [voice, setVoice] = useState("idle"),
     [live, setLive] = useState(""),

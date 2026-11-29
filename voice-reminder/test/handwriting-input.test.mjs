@@ -16,7 +16,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import { parseEditor, editorPhrase } from "../src/domain/home-editor.js";
+import { parseEditor, editorPhrase, reviveDraft } from "../src/domain/home-editor.js";
 import {
   pastNotice,
   understoodNote,
@@ -220,6 +220,90 @@ test("поле не подменяется, когда источник — на
       assert.ok(
         !/value=\{live \|\| editorPhrase\(draft\)\}/u.test(app),
         "старое правило возвращает прежнюю фразу после стирания",
+      );
+    },
+  );
+});
+
+// --- 4. Черновик из прошлого запуска не приносит вчерашнюю дату ---
+//
+// Жалоба владельца (29.11.2026): «в 9 утра 30 минут поесть шаурмы. Тоже пишет
+// проверить дату время». Фраза разбиралась верно, но черновик сохраняется в
+// localStorage и поднимается при следующем запуске вместе со вчерашней датой.
+// Наутро «09:30» с ней уже в прошлом — предупреждение появляется само, без
+// единого нажатия.
+
+test("черновик из прошлого запуска не приносит прошедшую дату", () => {
+  const cached = {
+    ...fresh(),
+    phrase: "поесть шаурмы",
+    text: "Поесть шаурмы",
+    times: ["09:30"],
+    dates: ["2026-11-28"],
+    selectedDates: ["2026-11-28"],
+    schedule: { kind: "dates", dates: ["2026-11-28"], times: ["09:30"] },
+  };
+  // До правки: предупреждение видно сразу, ничего не набрав.
+  assert.equal(pastNotice(cached, NOW), PAST_TIME_MESSAGE, "для проверки: дефект есть");
+  const revived = reviveDraft(cached, NOW);
+  assert.deepEqual(revived.dates, [], "прошедший день должен быть убран");
+  assert.deepEqual(revived.selectedDates, []);
+  assert.equal(pastNotice(revived, NOW), "", "предупреждения быть не должно");
+});
+
+test("после оживления черновика время встаёт на ближайший день", () => {
+  // Сейчас 29.11 14:20, время 09:30 уже прошло — значит завтра, 30-го.
+  const cached = {
+    ...fresh(),
+    times: ["09:30"],
+    dates: ["2026-11-28"],
+    selectedDates: ["2026-11-28"],
+    schedule: { kind: "dates", dates: ["2026-11-28"], times: ["09:30"] },
+  };
+  const revived = reviveDraft(cached, NOW);
+  assert.equal(understoodNote(revived, NOW), "Понял: 30 ноября в 09:30");
+});
+
+test("набор заново поверх вчерашнего черновика не садится на прошедший день", () => {
+  const cached = {
+    ...fresh(),
+    times: [],
+    dates: ["2026-11-28"],
+    selectedDates: ["2026-11-28"],
+    schedule: { kind: "dates", dates: ["2026-11-28"], times: [] },
+  };
+  const revived = reviveDraft(cached, NOW);
+  const d = parseEditor("в 9 утра 30 минут поесть шаурмы", revived, NOW, {
+    dates: true,
+  });
+  assert.deepEqual(d.dates, [], "прошедшая дата не должна воскресать");
+  assert.equal(pastNotice(d, NOW), "");
+  assert.equal(understoodNote(d, NOW), "Понял: 30 ноября в 09:30");
+});
+
+test("будущая дата в черновике не страдает при запуске", () => {
+  // Черновик, набранный заранее на 5 декабря, приложение не должно терять.
+  const cached = {
+    ...fresh(),
+    times: ["10:00"],
+    dates: ["2026-12-05"],
+    selectedDates: ["2026-12-05"],
+    schedule: { kind: "dates", dates: ["2026-12-05"], times: ["10:00"] },
+  };
+  const revived = reviveDraft(cached, NOW);
+  assert.deepEqual(revived.dates, ["2026-12-05"]);
+  assert.deepEqual(revived.selectedDates, ["2026-12-05"]);
+});
+
+test("App.jsx оживляет черновик из кэша, а не берёт как есть", () => {
+  // Проверяем точку входа: если reviveDraft перестанет вызываться, вчерашняя
+  // дата снова начнёт подниматься при запуске.
+  return readFile(new URL("../src/App.jsx", import.meta.url), "utf8").then(
+    (app) => {
+      assert.match(
+        app,
+        /reviveDraft\(cachedDrafts\(\)\.draft\)/u,
+        "черновик из localStorage должен проходить через reviveDraft",
       );
     },
   );

@@ -224,3 +224,52 @@ export function sessionGate() {
   let generation = 0;
   return { next: () => ++generation, valid: (token) => token === generation };
 }
+
+/**
+ * Черновик из прошлого запуска — без прошедших дней и с пересчитанным временем.
+ *
+ * Черновик сохраняется в localStorage при каждом изменении (App.jsx), и при
+ * следующем запуске поднимается обратно. Вчерашний черновик приносит вчерашнюю
+ * дату: наутро «09:30» с ней уже в прошлом — и человек, ничего не набрав,
+ * видит «Проверьте время/дату!», а фраза, набранная заново, садится на
+ * вчерашний день. Именно так и выглядело «в 9 утра 30 минут поесть шаурмы:
+ * тоже пишет проверить дату время».
+ *
+ * Что делаем: прошедшие дни убираем, а если фраза даты не называла — день
+ * оставляем пустым, и тогда его выберет обычное правило (nextDateForTimes:
+ * ближайший день, когда названное время ещё впереди).
+ *
+ * Время, которое человек назвал сам, не трогаем: переносить его молча нельзя,
+ * иначе правка сохранённого напоминания потеряет своё время.
+ *
+ * @param {object} cached — черновик из localStorage
+ * @param {Date} [now] — текущий момент
+ * @returns {object} черновик, безопасный для нового запуска
+ */
+export function reviveDraft(cached, now = new Date()) {
+  if (!cached || typeof cached !== "object") return cached;
+  const today = localDate(now);
+  const keep = (list) => (list || []).filter((d) => d && d >= today);
+  const dates = keep(cached.dates);
+  const selectedDates = keep(cached.selectedDates);
+  // Ничего не протухло — оставляем черновик ровно как был.
+  if (
+    dates.length === (cached.dates || []).length &&
+    selectedDates.length === (cached.selectedDates || []).length
+  )
+    return cached;
+  const schedule = cached.schedule;
+  return {
+    ...cached,
+    dates,
+    selectedDates,
+    schedule:
+      schedule?.kind === "dates"
+        ? { ...schedule, dates: selectedDates.length ? selectedDates : dates }
+        : schedule,
+    // После смены дня разбор из кэша больше не описывает черновик: его
+    // пересчитает обычный набор.
+    issues: [],
+    dateConflict: null,
+  };
+}
