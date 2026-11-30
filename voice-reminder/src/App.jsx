@@ -87,7 +87,6 @@ import {
   cachedDrafts,
   dateLabel,
   dateNote,
-  understoodNote,
   pastNotice as pastNoticeDraft,
   applyHourChoice,
   wantsTimeConfirm as wantsTimeConfirmDraft,
@@ -95,6 +94,17 @@ import {
 } from "./domain/draft-model.js";
 import "./planner.css";
 import "./agenda.css";
+/**
+ * Сколько распознанный текст остаётся в поле после успешного «Готово».
+ *
+ * Требование владельца (29.11.2026): текст «появляется только на доли секунды,
+ * но сохраняется в событиях». Замер на телефоне MI MAX 3 показал 254–570 мс:
+ * столько текст был виден до очистки поля. Две секунды — время, за которое
+ * фразу «напомни 30.11 в 11:00 полить цветы» можно прочитать целиком, включая
+ * дату и время. Дольше держать нельзя: поле занято, а человек уже тянется
+ * набирать следующее напоминание.
+ */
+const SHOWN_AFTER_SAVE_MS = 2000;
 export default function App() {
   const [state, setState] = useState(null),
     [tab, setTab] = useState("home"),
@@ -150,6 +160,17 @@ export default function App() {
     // проходит — и React возвращает в поле прежнее число. Стереть «5»
     // было невозможно.
     [numDrafts, setNumDrafts] = useState({});
+  // Текст, который остаётся видимым в поле после успешного сохранения.
+  //
+  // Требование владельца (29.11.2026): «текст напоминания в поле ввода
+  // появляется только на доли секунды, но сохраняется в событиях». Так и было:
+  // сохранение и очистка поля происходили одним действием, и на экране текст
+  // жил 250–570 мс — прочитать его человек не успевал. Теперь распознанный
+  // текст держится SHOWN_AFTER_SAVE_MS, и только потом поле очищается.
+  //
+  // Пузырь при этом не показывается: об успехе говорит само поле, а любые
+  // уведомления владелец разрешил только для ошибок и ограничений.
+  const [savedText, setSavedText] = useState("");
   const recording = useRef(),
     draftRef = useRef(draft),
     editorRef = useRef(null),
@@ -159,6 +180,8 @@ export default function App() {
     saving = useRef(false),
     gate = useRef(sessionGate()),
     parsedTranscript = useRef(""),
+    // Таймер показа сохранённого текста. Сбрасываем при новом действии.
+    savedTimer = useRef(null),
     // Доступно ли распознавание дат из речи. Держим в ref: обработчики
     // голосовой сессии живут дольше одного рендера и должны видеть текущее
     // значение, а не то, что было при их создании.
@@ -168,11 +191,9 @@ export default function App() {
     datesFromSpeech = useRef(true);
   draftRef.current = draft;
 
-  // Готовится ли модель распознавания. Запись от этого не зависит — она
-  // начинается сразу, — но человеку нужно знать, почему текста пока нет:
-  // без пояснения он решит, что приложение его не слышит.
-  const [modelWarming, setModelWarming] = useState(false);
   useEffect(() => {
+    // Старые черновики из прошлых версий: один раз сохраняем их копию,
+    // чтобы обновление не потеряло несохранённое. Дальше не трогаем.
     const legacy = cachedDrafts();
     if (
       legacy.queue?.length &&
@@ -194,18 +215,16 @@ export default function App() {
     // Теперь запись начинается сразу, а модель догоняет её в фоне. Прогрев
     // по-прежнему стартует при запуске, чтобы к первому нажатию она уже была
     // готова. Микрофон прогрев не открывает и разрешение не спрашивает.
+    //
+    // Подписка на «модель готова» больше не нужна: она нужна была только для
+    // строки «Слушаю. Расшифровка появится через несколько секунд», а строку
+    // владелец убрал 29.11.2026 — информацию несут поле, дата и время в нём.
     if (!isNative()) return;
-    let unsubscribe = () => {};
     (async () => {
-      const { onModelReady, voskModelState, isVoskSupported } = await import(
-        "./lib/vosk.js"
-      );
+      const { isVoskSupported } = await import("./lib/vosk.js");
       if (!isVoskSupported()) return;
-      if (voskModelState() !== "ready") setModelWarming(true);
-      unsubscribe = onModelReady(() => setModelWarming(false));
+      warmUpRecognition().catch(() => {});
     })();
-    warmUpRecognition().catch(() => {});
-    return () => unsubscribe();
   }, []);
   useEffect(() => {
     if (!message) return;
@@ -426,6 +445,9 @@ export default function App() {
       saving.current
     )
       return;
+    // Показанный результат прошлого сохранения убираем сразу: человек начал
+    // новую диктовку, и старый текст не должен стоять в поле.
+    clearSavedText();
     setCreating(true);
     const token = gate.current.next();
     const task = runListen(token);
@@ -581,12 +603,15 @@ export default function App() {
         !!current?.id && state?.reminders?.some((r) => r.id === current.id),
     });
   /**
-   * Что понято из набранной фразы: «Понял: 29.11 в 07:00».
+   * Строка «Понял: …» под полем убрана.
    *
-   * Показывается под полем, пока человек печатает или правит. Именно поэтому
-   * текст в поле не приходится подменять: проверяемое видно рядом.
+   * Требование владельца (29.11.2026): «Вся информация содержится в поле ввода
+   * и дата и время. Никаких дополнительных уведомлений быть не должно, за
+   * исключением ошибок и об ограничениях бесплатной версии». Функция
+   * understoodNote осталась в domain/draft-model.js и покрыта тестами: по ней
+   * теперь ничего не выводится, но фраза «Понял: …» остаётся полезной для
+   * будущих проверок разбора.
    */
-  const understood = creating ? understoodNote(draft, new Date()) : "";
   function typePhrase(phrase) {
     // В поле остаётся ровно то, что человек набрал.
     //
@@ -688,9 +713,25 @@ export default function App() {
       setMessage(e.message);
     }
   };
+  /**
+   * Убирает показанный после сохранения текст раньше срока.
+   *
+   * Нужно, чтобы «Начать», крестик и касание поля не ждали две секунды:
+   * человек уже начал новое действие, и старый текст в поле ему мешает.
+   */
+  function clearSavedText() {
+    if (savedTimer.current) {
+      clearTimeout(savedTimer.current);
+      savedTimer.current = null;
+    }
+    setSavedText("");
+  }
   function newDraft() {
     if (saving.current) return;
     cancelRecording();
+    // Показанный результат предыдущего сохранения к новому черновику
+    // отношения не имеет: убираем сразу, не дожидаясь таймера.
+    clearSavedText();
     const fresh = blank(state?.reminders.length || 0);
     draftRef.current = fresh;
     setDraft(fresh);
@@ -1004,6 +1045,13 @@ export default function App() {
         maxPerDay: dailyLimit(bill),
       });
       await persist(rule);
+      // Что показать в поле вместо мгновенной очистки.
+      //
+      // Берём именно то, что было на экране в момент сохранения: поле
+      // показывает live, когда источник — диктовка или набор (typed), и
+      // editorPhrase(draft) в остальных случаях. Так человек видит ровно ту
+      // фразу, которая ушла в напоминание, — вместе с датой и временем.
+      const shown = (typed ? live : editorPhrase(current)).trim();
       const fresh = blank(
         state.reminders.length +
           (state.reminders.some((r) => r.id === rule.id) ? 0 : 1),
@@ -1023,8 +1071,23 @@ export default function App() {
       setNote(dateNote(current));
       setMessage("");
       setEditing(null);
-      // Напоминание сохранено, поле очищается — своего текста в нём нет.
-      setTyped(false);
+      // Поле не очищается сразу: распознанная фраза остаётся видимой
+      // SHOWN_AFTER_SAVE_MS. Раньше очистка шла в этом же действии, и текст
+      // жил на экране 250–570 мс — прочитать его было невозможно (жалоба
+      // владельца от 29.11.2026). Теперь поле занято ещё две секунды, зато
+      // видно и текст, и дату, и время.
+      if (shown) {
+        if (savedTimer.current) clearTimeout(savedTimer.current);
+        setSavedText(shown);
+        setTyped(false);
+        savedTimer.current = setTimeout(() => {
+          savedTimer.current = null;
+          setSavedText("");
+        }, SHOWN_AFTER_SAVE_MS);
+      } else {
+        // Показывать нечего (пустая диктовка) — очищаем сразу, как раньше.
+        setTyped(false);
+      }
     } catch (e) {
       setCreating(false);
       setMessage(e.message);
@@ -1079,9 +1142,6 @@ export default function App() {
   // строится. Кнопка при этом должна показывать «Готово» — запись идёт, и
   // человек говорит не зря: звук распознается, как только модель построится.
   const startingVoice = voice === "starting";
-  // Пояснение «готовится» показываем только во время записи: до нажатия оно
-  // ничего не объясняет, а строку под полем занимает.
-  const warmingNote = modelWarming && composing;
   const dates = draft.dates;
   const trial = bill?.trialEndsAt || state.access?.trialEndsAt,
     active = bill ? bill.active : accessActive(state.access);
@@ -1152,8 +1212,8 @@ export default function App() {
               <textarea
                 id="event-text"
                 ref={editorRef}
-                value={typed ? live : editorPhrase(draft)}
-                readOnly={voiceActive || busy}
+                value={savedText || (typed ? live : editorPhrase(draft))}
+                readOnly={voiceActive || busy || !!savedText}
                 spellCheck="true"
                 style={editorFont ? { fontSize: editorFont + "px" } : undefined}
                 // Подсказка исчезает, как только человек коснулся поля.
@@ -1179,29 +1239,25 @@ export default function App() {
                     ? ""
                     : "Например: «в семь утра полить цветы»"
                 }
-                onFocus={() => setEditorFocused(true)}
-                onBlur={() => setEditorFocused(false)}
                 onChange={(e) => typePhrase(e.target.value)}
+                // Сохранённый текст — не черновик: стоит человеку коснуться
+                // поля, показанное убирается и он видит пустое поле, готовое
+                // к следующему напоминанию. Не ждём две секунды.
+                onFocus={() => {
+                  setEditorFocused(true);
+                  if (savedText) clearSavedText();
+                }}
+                onBlur={() => setEditorFocused(false)}
               />
             </section>
-            {/* Что приложение поняло из фразы — отдельной строкой, а не
-                подменой текста в поле. Пока человек печатает, поле остаётся
-                ровно тем, что он набрал: иначе дата и время подменяли слова
-                прямо под пальцами, 26 раз на одну фразу. */}
-            {understood && (
-              <p className="understood-note" role="status">
-                {understood}
-              </p>
-            )}
-            {/* Микрофон уже пишет, но модель распознавания ещё строится.
-                Молчать об этом нельзя: поле остаётся пустым несколько секунд,
-                и человек решит, что его не слышат. Говорить при этом можно —
-                сказанное распознается, как только модель будет готова. */}
-            {warmingNote && (
-              <p className="understood-note" role="status">
-                Слушаю. Расшифровка появится через несколько секунд.
-              </p>
-            )}
+            {/* Строка «Понял: …» и пояснение «Слушаю…» убраны по требованию
+                владельца (29.11.2026): «Вся информация содержится в поле ввода
+                и дата и время. Никаких дополнительных уведомлений быть не
+                должно, за исключением ошибок и об ограничениях бесплатной
+                версии». Поле и так показывает дату и время цифрами
+                («напомни 30.11 в 11:00 полить цветы»), а пояснение во время
+                загрузки модели занимало строку и оставалось на экране, когда
+                текст уже появился. */}
             {/* Нажатие во время подготовки завершает попытку, а не отменяет
                 её: save() дожидается запуска записи и останавливает её, так
                 что сказанное не пропадает. Отмена потеряла бы попытку — это
@@ -1607,18 +1663,21 @@ export default function App() {
             <div className="settings-card">
               <h2>Доступ</h2>
               <p>
-                {bill?.premium
-                  ? "Подписка активна — предел на день снят"
-                  : active
-                    ? `Подписка не оформлена. Первый месяц бесплатно · осталось ${daysLeft} дн.`
-                    : `Без подписки — до ${FREE_REMINDERS_PER_DAY} напоминаний в день`}
+                {FREE_REMINDERS_PER_DAY === null
+                  ? "Предела на день нет — напоминаний можно ставить сколько нужно"
+                  : bill?.premium
+                    ? "Подписка активна — предел на день снят"
+                    : active
+                      ? `Подписка не оформлена. Первый месяц бесплатно · осталось ${daysLeft} дн.`
+                      : `Без подписки — до ${FREE_REMINDERS_PER_DAY} напоминаний в день`}
               </p>
               <p className="hint">
                 Голос, даты словами («завтра», «двадцать пятого декабря»),
                 несколько дат на событие и напоминания на любой срок доступны
-                всем. Подписка снимает только дневной предел: с ней можно
-                ставить до 24 напоминаний в день. Сохранённые напоминания
-                работают при любом состоянии подписки.
+                всем. {FREE_REMINDERS_PER_DAY === null
+                  ? "Предела на день сейчас нет: он мешал в обычный плотный день, и его сняли на время приёмки. Одно правило осталось — на одно и то же время нельзя поставить два напоминания."
+                  : "Подписка снимает только дневной предел: с ней можно ставить до 24 напоминаний в день."}{" "}
+                Сохранённые напоминания работают при любом состоянии подписки.
               </p>
               <button
                 className="secondary full"

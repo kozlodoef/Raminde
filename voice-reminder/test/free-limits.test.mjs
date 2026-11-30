@@ -13,6 +13,11 @@ import {
 
 const NOW = Date.now();
 
+// Признак «предел включён». 30.11.2026 оба предела в access.js стали null
+// на время приёмки. Проверки отказа помечены `limitOn`: они не удалены, а
+// ждут, пока пределу вернут число, — тогда заработают сами.
+const limitOn = MAX_REMINDERS_PER_DAY === null ? test.skip : test;
+
 /** Напоминание на конкретную дату. */
 function reminder(id, date, times = ["10:00"]) {
   return {
@@ -91,7 +96,7 @@ test("двадцать четыре напоминания в день прох�
   );
 });
 
-test("двадцать пятое напоминание в день отклоняется", () => {
+limitOn("двадцать пятое напоминание в день отклоняется", () => {
   const times = Array.from({ length: 24 }, (_, i) =>
     String(i).padStart(2, "0") + ":00",
   );
@@ -105,7 +110,7 @@ test("двадцать пятое напоминание в день откло�
   );
 });
 
-test("в сообщении нет упоминания версии", () => {
+limitOn("в сообщении нет упоминания версии", () => {
   // Одна цель: человек видит, что предел технический, а не «купите ПРО».
   const times = Array.from({ length: 24 }, (_, i) =>
     String(i).padStart(2, "0") + ":00",
@@ -131,7 +136,7 @@ test("лимит считается по дням отдельно", () => {
   );
 });
 
-test("несколько времён в одном напоминании считаются отдельными событиями", () => {
+limitOn("несколько времён в одном напоминании считаются отдельными событиями", () => {
   // 24 времени в одном правиле уже занимают весь день; ещё одно — перебор.
   const times = Array.from({ length: 24 }, (_, i) =>
     String(i).padStart(2, "0") + ":00",
@@ -149,17 +154,28 @@ test("несколько времён в одном напоминании сч�
 // «пробный месяц закончился»: уже созданное продолжает работать, а подписка
 // снимает предел до технических 24.
 
-test("без подписки — три напоминания в день", () => {
+test("без подписки действует предел, пока он задан", () => {
+  // Пока предел не снят, три напоминания в день — это и есть бесплатная
+  // версия. Когда предел снят, тот же код обязан пропускать четвёртое:
+  // иначе снятие ограничения ничего не изменило бы для человека.
   const two = [
     reminder("a", "2026-12-01", ["09:00"]),
     reminder("b", "2026-12-01", ["11:00"]),
   ];
+  const three = [...two, reminder("c", "2026-12-01", ["13:00"])];
+  if (MAX_REMINDERS_PER_DAY === null) {
+    assert.doesNotThrow(() =>
+      assertDailyCapacity(three, [reminder("d", "2026-12-01", ["15:00"])], {
+        maxPerDay: FREE_REMINDERS_PER_DAY,
+      }),
+    );
+    return;
+  }
   assert.doesNotThrow(() =>
     assertDailyCapacity(two, [reminder("c", "2026-12-01", ["13:00"])], {
       maxPerDay: FREE_REMINDERS_PER_DAY,
     }),
   );
-  const three = [...two, reminder("c", "2026-12-01", ["13:00"])];
   assert.throws(
     () =>
       assertDailyCapacity(three, [reminder("d", "2026-12-01", ["15:00"])], {
@@ -170,6 +186,15 @@ test("без подписки — три напоминания в день", ()
 });
 
 test("подписка снимает предел до технических 24", () => {
+  // Пока оба предела заданы, подписка поднимает планку. Когда пределы сняты,
+  // и бесплатная, и платная версия получают одно и то же — предела нет.
+  if (MAX_REMINDERS_PER_DAY === null) {
+    assert.equal(dailyLimit({ premium: true }), FREE_REMINDERS_PER_DAY);
+    assert.equal(dailyLimit({ premium: false }), FREE_REMINDERS_PER_DAY);
+    assert.equal(dailyLimit(null), FREE_REMINDERS_PER_DAY);
+    assert.equal(FREE_REMINDERS_PER_DAY, null, "предел должен быть снят");
+    return;
+  }
   assert.equal(dailyLimit({ premium: true }), MAX_REMINDERS_PER_DAY);
   assert.equal(dailyLimit({ premium: false }), FREE_REMINDERS_PER_DAY);
   assert.equal(dailyLimit(null), FREE_REMINDERS_PER_DAY);
@@ -188,7 +213,7 @@ test("уже сохранённые сверх предела не мешают 
   );
 });
 
-test("новый день без подписки по-прежнему ограничен", () => {
+limitOn("новый день без подписки по-прежнему ограничен", () => {
   // Прошлый день переполнен подпиской — это не повод разрешать четвёртое
   // напоминание на новом дне: предел считается по каждому дню отдельно.
   const existing = Array.from({ length: 10 }, (_, i) =>

@@ -1,7 +1,7 @@
 import React, { useRef } from "react";
 import { monthBounds } from "./domain/groups.js";
 import { localDate, pad } from "./domain/calendar.js";
-import { daySegments, MAX_DAILY_EVENTS } from "./domain/day-capacity.js";
+import { daySegments, RING_SEGMENTS } from "./domain/day-capacity.js";
 import { playUiSound } from "./lib/ui-sounds.js";
 const label = (d) =>
   new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long" }).format(
@@ -18,7 +18,7 @@ function shift(month, step) {
 }
 function Day({ date, today, selected, segments, onDate, selecting }) {
   const press = useRef({ cancelled: false });
-  const n = Math.min(segments.length, MAX_DAILY_EVENTS),
+  const n = Math.min(segments.length, RING_SEGMENTS),
     perimeter = 2 * Math.PI * 20;
   return (
     <button
@@ -61,7 +61,7 @@ function Day({ date, today, selected, segments, onDate, selecting }) {
     >
       {n > 0 && (
         <svg className="day-ring" viewBox="0 0 48 48" aria-hidden="true">
-          {segments.slice(0, MAX_DAILY_EVENTS).map((s, i) => {
+          {segments.slice(0, RING_SEGMENTS).map((s, i) => {
             const arc = perimeter / n,
               gap = n === 1 ? 0 : Math.min(0.9, arc * 0.12);
             return (
@@ -84,7 +84,7 @@ function Day({ date, today, selected, segments, onDate, selecting }) {
       )}
       <span className="date-number">{+date.slice(-2)}</span>
       {selected && <i className="draft-selection" aria-hidden="true" />}
-      {segments.length > MAX_DAILY_EVENTS && (
+      {segments.length > RING_SEGMENTS && (
         <small className="day-overflow">+</small>
       )}
     </button>

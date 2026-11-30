@@ -5,6 +5,7 @@ import {
   daySegments,
 } from "../src/domain/day-capacity.js";
 import { COLORS } from "../src/domain/groups.js";
+import { MAX_REMINDERS_PER_DAY } from "../src/domain/access.js";
 import { zone } from "../src/domain/calendar.js";
 const day = "2026-11-08";
 // Часовой пояс — пояс машины, а не UTC: срабатывания группируются по местным
@@ -47,7 +48,14 @@ const times = (id, list, dates = [day]) => ({
 const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0") + ":00");
 // Предел на день — 24, по числу часов. Раньше было 12, и это упиралось
 // в обычный плотный день.
-test("24 occurrences on one day are accepted; 25 are rejected", () => {
+//
+// 30.11.2026 предел снят на время приёмки: FREE_REMINDERS_PER_DAY и
+// MAX_REMINDERS_PER_DAY в access.js стали null. Тесты, которые проверяли
+// отказ, помечены `limitOn` и снова заработают сами, когда в access.js
+// вернут число. Удалять их нельзя: они — описание того, как предел должен
+// себя вести, и без них возвращать его будет вслепую.
+const limitOn = MAX_REMINDERS_PER_DAY === null ? test.skip : test;
+limitOn("24 occurrences on one day are accepted; 25 are rejected", () => {
   // Двадцать три напоминания на свои часы плюс одно — ровно сутки.
   const saved = HOURS.slice(0, 23).map((h) => at("e" + h, h));
   assert.doesNotThrow(() => assertDailyCapacity(saved, [at("last", HOURS[23])]));
@@ -62,7 +70,7 @@ test("24 occurrences on one day are accepted; 25 are rejected", () => {
     /Максимум — 24/,
   );
 });
-test("multiple times consume multiple places on each selected day", () => {
+limitOn("multiple times consume multiple places on each selected day", () => {
   // 22 напоминания на два дня: на 09.11 осталось два свободных часа из 24.
   // Три новых времени на этот день переполняют его.
   const saved = HOURS.slice(0, 22).map((h) =>
@@ -82,7 +90,7 @@ test("editing a group replaces old occurrences, rather than doubling their count
     assertDailyCapacity(saved, [{ ...saved[0], text: "Edited" }]),
   );
 });
-test("batch is validated together before any groups are saved", () => {
+limitOn("batch is validated together before any groups are saved", () => {
   // 23 занятых часа и два новых времени (23:00 и 23:30) — по отдельности
   // каждое помещается, вместе переполняют день. Проверка должна отклонять
   // пачку целиком, а не сохранять первое и спотыкаться на втором.
@@ -96,7 +104,7 @@ test("batch is validated together before any groups are saved", () => {
     /Максимум — 24/,
   );
 });
-test("explicit dates far beyond a year still respect the limit", () => {
+limitOn("explicit dates far beyond a year still respect the limit", () => {
   const future = "2080-01-04",
     saved = HOURS.slice(0, 23).map((h) => at("e" + h, h, [future]));
   assert.throws(
@@ -155,6 +163,9 @@ test("24 default colours are distinct", () =>
 // Предел в три напоминания на бесплатной версии обходился бы в два нажатия:
 // поставить напоминание, дождаться, удалить его. Поэтому место занимает не
 // только запланированное напоминание, но и прозвучавшее.
+//
+// Предел здесь передаётся числом явно, а не берётся из access.js: проверяется
+// поведение самой проверки, и оно не должно меняться вместе с настройкой.
 const free = (saved, next, fired) =>
   assertDailyCapacity(saved, [next], { fired, maxPerDay: 3 });
 
