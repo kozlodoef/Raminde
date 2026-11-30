@@ -1,6 +1,8 @@
 package ru.voicereminder.app.reminders;
 
 import android.Manifest;
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
@@ -178,6 +180,28 @@ public class VoskRecognitionPlugin extends Plugin {
     // --- Выбор источника звука ---
     private static final int MIN_ALIVE_RMS = 5;
     private static final int PROBE_MS = 150;
+    /**
+     * Где запоминается удачный источник микрофона.
+     *
+     * Выбор источника — самая дорогая часть подготовки к записи: каждая проба
+     * занимает PROBE_MS, и между нажатием «Начать» и первым звуком терялось
+     * 186–440 мс только на этом. Рабочий источник от нажатия к нажатию не
+     * меняется, поэтому запоминаем его и в следующий раз пробуем первым.
+     *
+     * Хранилище обычное (SharedPreferences), а не зашифрованное: здесь нет
+     * ничего личного, только номер источника звука — целое число от Android.
+     */
+    private static final String PREFS = "vosk-audio";
+    private static final String KEY_SOURCE = "lastSource";
+    /**
+     * Сколько неудач подряд терпим, прежде чем забыть запомненный источник.
+     *
+     * Одна неудача ничего не значит: микрофон мог быть занят звонком или
+     * другое приложение держало вход. Но если источник не работает два раза
+     * подряд, дело не в помехе — прошивку обновили или запомненное значение
+     * устарело. Тогда снова включается полный перебор.
+     */
+    private static final int SOURCE_FAILURES_TO_FORGET = 2;
 
     // --- Ожидание модели при записи ---
     /**
@@ -239,6 +263,13 @@ public class VoskRecognitionPlugin extends Plugin {
     private volatile long audioMs = 0;
     private volatile long decodeMsTotal = 0;
     private volatile int audioSourceUsed = -1;
+    /**
+     * Сколько раз подряд запомненный источник звука не отвечал.
+     *
+     * Нужен, чтобы забыть его после нескольких неудач: одна неудача бывает
+     * случайной (микрофон занял звонок), две подряд — уже смена прошивки.
+     */
+    private int sourceFailures = 0;
     private volatile int lastPeak = 0;
     private volatile int lastAverage = 0;
     private volatile int lastRawAverage = 0;
@@ -577,8 +608,41 @@ public class VoskRecognitionPlugin extends Plugin {
      * него производитель настроил усиление и шумоподавление под речь.
      * Замер используется только чтобы понять, живой ли источник — сравнивать
      * «кто громче» в тишине нельзя, громче окажется самый шумный вход.
+     *
+     * Прошлый удачный источник проверяется первым, и на исправном телефоне
+     * этим всё и заканчивается: один замер вместо четырёх. Так было не
+     * всегда — раньше перебор начинался с нуля при каждом нажатии, и это
+     * стоило 186–440 мс перед каждым первым словом.
      */
     private int chooseSource(int bufferSize) {
+        int remembered = loadRememberedSource();
+        if (remembered >= 0) {
+            int rms = probeSource(remembered, bufferSize);
+            Log.i(TAG, "probe remembered source " + remembered + " -> rms " + rms);
+            // Живым считаем источник, который вообще отдал звук — пусть и тихий.
+            //
+            // Порог MIN_ALIVE_RMS здесь не годится, и это важно: проба идёт до
+            // того, как человек заговорил, то есть измеряет тишину комнаты. У
+            // исправного микрофона в тихой комнате уровень тоже низкий, и
+            // строгая проверка объявила бы рабочий вход сломанным — тогда
+            // перебор запускался бы заново при каждом нажатии, а вся правка
+            // сводилась бы к нулю. Отказ — это когда проба вернула -1 (вход не
+            // открылся или упал), либо 0 (не прочитано ни одного отсчёта).
+            // Ноль именно плохой признак: это либо нет данных, либо сплошные
+            // нули, что и есть мёртвый вход.
+            if (rms > 0) {
+                sourceFailures = 0;
+                return remembered;
+            }
+            // Запомненный источник не отвечает. Терпим раз, но не бесконечно:
+            // иначе после смены прошивки приложение будет тратить замер на
+            // заведомо мёртвый вход при каждом нажатии.
+            if (++sourceFailures >= SOURCE_FAILURES_TO_FORGET) {
+                Log.i(TAG, "forgetting audio source " + remembered);
+                saveRememberedSource(-1);
+                sourceFailures = 0;
+            }
+        }
         int[] sources = {
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
@@ -587,6 +651,9 @@ public class VoskRecognitionPlugin extends Plugin {
         };
         int loudest = -1, loudestRms = -1;
         for (int source : sources) {
+            // Уже проверенный в начале запомненный источник второй раз не
+            // измеряем: это те же 150 мс, от которых мы и уходим.
+            if (source == remembered) continue;
             int rms = probeSource(source, bufferSize);
             Log.i(TAG, "probe source " + source + " -> rms " + rms);
             if (rms < 0) continue;
@@ -594,10 +661,62 @@ public class VoskRecognitionPlugin extends Plugin {
                 loudestRms = rms;
                 loudest = source;
             }
-            if (rms >= MIN_ALIVE_RMS) return source;
+            if (rms >= MIN_ALIVE_RMS) {
+                saveRememberedSource(source);
+                sourceFailures = 0;
+                return source;
+            }
             try { Thread.sleep(60); } catch (InterruptedException ignored) {}
         }
-        return loudestRms >= 0 ? loudest : -1;
+        // Запоминаем только вход, который действительно отдал звук.
+        //
+        // Уровень 0 означает «открылся, но отсчётов не было». Раньше такое
+        // значение считалось самым тихим живым входом и могло победить, если
+        // все остальные пробы не удались, — то есть в работу брался мёртвый
+        // источник. Пока выбор был одноразовым, это стоило одной неудачной
+        // записи; теперь оно ещё и запомнилось бы до следующего раза.
+        if (loudestRms > 0) {
+            saveRememberedSource(loudest);
+            return loudest;
+        }
+        return -1;
+    }
+
+    /**
+     * Запомненный источник звука или -1.
+     *
+     * Значение проверяется по списку известных: если прошивка поменяла
+     * нумерацию, старое число не должно превратиться в несуществующий вход.
+     * Испорченное значение тоже не беда — просто начнётся обычный перебор.
+     */
+    private int loadRememberedSource() {
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            int saved = prefs.getInt(KEY_SOURCE, -1);
+            if (saved < 0) return -1;
+            for (int known : new int[]{
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.DEFAULT,
+            }) {
+                if (known == saved) return saved;
+            }
+            return -1;
+        } catch (Exception e) {
+            Log.w(TAG, "cannot read remembered source: " + e.getMessage());
+            return -1;
+        }
+    }
+
+    /** Запоминает источник звука; -1 забывает его. */
+    private void saveRememberedSource(int source) {
+        try {
+            getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putInt(KEY_SOURCE, source).apply();
+        } catch (Exception e) {
+            Log.w(TAG, "cannot save audio source: " + e.getMessage());
+        }
     }
 
     /**
