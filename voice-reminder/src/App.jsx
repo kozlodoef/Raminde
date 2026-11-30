@@ -12,6 +12,7 @@ import { isNative } from "./lib/native.js";
 import { warmUpRecognition } from "./lib/speech.js";
 import { startContinuousDictation } from "./lib/continuous-dictation.js";
 import { finishDictation } from "./lib/finish-dictation.js";
+import { shownAfterSave } from "./lib/saved-text.js";
 import { primeAudio, playRecordingCue, playDictationDoneCue } from "./lib/alerts.js";
 import { ALERT_CUES, DEFAULT_CUE, previewCue } from "./lib/alert-cues.js";
 import { FONT_STEPS, MIN_FONT } from "./lib/fit-text.js";
@@ -171,6 +172,16 @@ export default function App() {
   // Пузырь при этом не показывается: об успехе говорит само поле, а любые
   // уведомления владелец разрешил только для ошибок и ограничений.
   const [savedText, setSavedText] = useState("");
+  // «Живые» значения поля ввода: что человек видит прямо сейчас.
+  //
+  // Обработчик «Готово» живёт дольше одного рендера и видит состояния такими,
+  // какими они были в момент нажатия. На холодном старте это пустое поле:
+  // текст приходит уже во время сохранения, когда модель построится. Читать
+  // показанное из замыкания — значит взять пустоту и затереть свежий текст
+  // (жалоба владельца 30.11.2026: «текст появляется на долю секунды и
+  // исчезает»). Поэтому дублируем в ref и обновляем в тех же местах.
+  const liveRef = useRef(""),
+    typedRef = useRef(false);
   const recording = useRef(),
     draftRef = useRef(draft),
     editorRef = useRef(null),
@@ -190,6 +201,18 @@ export default function App() {
     // значение и не зависели от момента создания.
     datesFromSpeech = useRef(true);
   draftRef.current = draft;
+  // Запись в состояние с одновременным обновлением «живой» копии.
+  //
+  // Все места, которые меняют показ поля, ходят через эти две функции. Иначе
+  // копия и состояние разъедутся, и «Готово» снова возьмёт устаревшее значение.
+  const showLive = (text) => {
+    liveRef.current = text;
+    setLive(text);
+  };
+  const showTyped = (on) => {
+    typedRef.current = on;
+    setTyped(on);
+  };
 
   useEffect(() => {
     // Старые черновики из прошлых версий: один раз сохраняем их копию,
@@ -461,8 +484,8 @@ export default function App() {
     // Диктовка сама ведёт поле: пока она идёт, показываем её расшифровку
     // (цифрами — так дату и время легче проверить глазами), а не фразу из
     // черновика.
-    setTyped(true);
-    setLive("");
+    showTyped(true);
+    showLive("");
     setMessage("");
     try {
       if (!isNative()) await playRecordingCue();
@@ -481,7 +504,7 @@ export default function App() {
         // Когда даты из речи не разбираются, слова даты просто убираем:
         // показывать «25.11» нельзя — напоминание встанет на сегодня,
         // и человек видел бы одно, а получил другое.
-        setLive(
+        showLive(
           datesFromSpeech.current
             ? toDigits(text, parsed)
             : dropDateWords(toDigits(text, parsed)),
@@ -498,7 +521,7 @@ export default function App() {
         // иначе посреди диктовки мелькала дата, которой в напоминании не будет.
         onInterim: (text) =>
           valid() &&
-          setLive(
+          showLive(
             datesFromSpeech.current
               ? toDigits(text, draftRef.current || {})
               : dropDateWords(toDigits(text, draftRef.current || {})),
@@ -515,7 +538,7 @@ export default function App() {
       // Речь не дала текста. Если в черновике уже что-то есть (человек правил
       // сохранённое напоминание), возвращаем показ из черновика: пустое поле
       // выглядело бы так, будто текст пропал.
-      if (draftRef.current?.phrase || draftRef.current?.text) setTyped(false);
+      if (draftRef.current?.phrase || draftRef.current?.text) showTyped(false);
       return false;
     } catch (e) {
       if (valid())
@@ -622,8 +645,8 @@ export default function App() {
     // назад в разбор, и «каждый понедельник» превращался в разовое
     // «каждый 30.11». Теперь понятые дата и время видны строкой под полем
     // (understoodNote), а сам текст поля не трогается до «Готово».
-    setTyped(true);
-    setLive(phrase);
+    showTyped(true);
+    showLive(phrase);
     setCreating(!!phrase.trim());
     setMessage("");
     setNote("");
@@ -738,10 +761,10 @@ export default function App() {
     setCreating(false);
     setMessage("");
     setNote("");
-    setLive("");
+    showLive("");
     setEditing(null);
     // Поле снова показывает черновик: своего текста у человека в нём нет.
-    setTyped(false);
+    showTyped(false);
   }
   /**
    * Убирает одно срабатывание, не трогая остальные даты.
@@ -1047,18 +1070,29 @@ export default function App() {
       await persist(rule);
       // Что показать в поле вместо мгновенной очистки.
       //
-      // Берём именно то, что было на экране в момент сохранения: поле
-      // показывает live, когда источник — диктовка или набор (typed), и
-      // editorPhrase(draft) в остальных случаях. Так человек видит ровно ту
-      // фразу, которая ушла в напоминание, — вместе с датой и временем.
-      const shown = (typed ? live : editorPhrase(current)).trim();
+      // Важно, ЧТО здесь читается: «живые» liveRef/typedRef, а не live/typed из
+      // замыкания обработчика.
+      //
+      // На холодном старте модель строится около десяти секунд. Человек
+      // нажимает «Готово» раньше, чем появился текст: на момент нажатия поле
+      // пустое, и в замыкании лежит пустота. Распознавание догружается уже
+      // внутри ожидания выше — текст приходит в liveRef, но в замыкании его
+      // нет. Сохранение подставляло пустое shown, очищало поле, а пришедший
+      // текст мелькал на доли секунды и затирался (жалоба владельца
+      // 30.11.2026). Теперь берётся то, что человек видит уже после
+      // распознавания.
+      const shown = shownAfterSave({
+        typed: typedRef.current,
+        live: liveRef.current,
+        draft: current,
+      });
       const fresh = blank(
         state.reminders.length +
           (state.reminders.some((r) => r.id === rule.id) ? 0 : 1),
       );
       draftRef.current = fresh;
       setDraft(fresh);
-      setLive("");
+      showLive("");
       setCreating(false);
       // При успехе пузыря не показываем: человек видит, что поле очистилось
       // и напоминание ушло в список. Всплывающее сообщение — только про сбой.
@@ -1079,14 +1113,14 @@ export default function App() {
       if (shown) {
         if (savedTimer.current) clearTimeout(savedTimer.current);
         setSavedText(shown);
-        setTyped(false);
+        showTyped(false);
         savedTimer.current = setTimeout(() => {
           savedTimer.current = null;
           setSavedText("");
         }, SHOWN_AFTER_SAVE_MS);
       } else {
         // Показывать нечего (пустая диктовка) — очищаем сразу, как раньше.
-        setTyped(false);
+        showTyped(false);
       }
     } catch (e) {
       setCreating(false);
@@ -1120,10 +1154,10 @@ export default function App() {
       issues: [],
       dateConflict: null,
     });
-    setLive("");
+    showLive("");
     // Открываем правку сохранённого: в поле показывается фраза из черновика,
     // пока человек не тронул его сам.
-    setTyped(false);
+    showTyped(false);
     setEditing(r.id);
     setTab("home");
     if (r.schedule.kind === "dates") setMonth(r.schedule.dates[0].slice(0, 7));

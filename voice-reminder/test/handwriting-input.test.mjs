@@ -274,11 +274,20 @@ test("App.jsx не переписывает текст поля при набо�
       const start = app.indexOf("function typePhrase");
       assert.ok(start > 0, "typePhrase не найден");
       const body = app.slice(start, app.indexOf("\n  }", start));
+      // Поле обновляется через showLive: он пишет и в состояние, и в «живую»
+      // копию, которую читает сохранение. Проверяем обе стороны: и что запись
+      // идёт набранным текстом, и что она не подменяется цифрами.
       assert.ok(
-        !/setLive\s*\(\s*(?:datesFromSpeech|dropDateWords|toDigits)/u.test(body),
+        !/(?:show|set)Live\s*\(\s*(?:datesFromSpeech|dropDateWords|toDigits)/u.test(
+          body,
+        ),
         "typePhrase снова переписывает поле цифрами",
       );
-      assert.match(body, /setLive\(phrase\)/u, "поле должно получать набранный текст");
+      assert.match(
+        body,
+        /(?:show|set)Live\(phrase\)/u,
+        "поле должно получать набранный текст",
+      );
       // Строка «Понял: …» убрана 29.11.2026 по требованию владельца:
       // «Вся информация содержится в поле ввода и дата и время». Проверяем,
       // что она не вернулась: любое уведомление, кроме ошибок, запрещено.
