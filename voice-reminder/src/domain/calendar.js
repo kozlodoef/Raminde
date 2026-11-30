@@ -320,12 +320,19 @@ export function nextOccurrences(s, after = Date.now(), limit = 5, boundDay = nul
     const start = new Date(s.startAt).getTime(),
       ms = s.intervalMinutes * 60000;
     let index = Math.max(0, Math.floor((after - start) / ms) + 1);
+    // Граница месяца и здесь: без неё «каждые 5 минут» перебирал бы
+    // срабатывания далеко за концом месяца — та же причина зависания, что и
+    // у календарных повторов. Запас в двое суток: в поясах восточнее
+    // UTC последнее срабатывание дня лежит уже за календарной границей.
+    const stopAt =
+      Number.isFinite(boundDay) && boundDay > 0 ? boundDay + 2 * DAY : Infinity;
     for (let n = 0; n < limit * 1441 && out.length < limit; n++, index++) {
       if (s.count && index >= s.count) break;
       const t = start + index * ms,
         dp = parts(new Date(t), tz),
         ds = localDate(new Date(t), tz);
       if (dateEpoch(ds) > until) break;
+      if (t >= stopAt) break;
       const tm = `${pad(dp.h)}:${pad(dp.min)}`;
       if (
         (s.windowStart && tm < s.windowStart) ||

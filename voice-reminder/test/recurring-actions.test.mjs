@@ -197,3 +197,26 @@ test("месяц повтора показывает каждый день, а �
   const list = occurrencesInMonth([recurring(KINDS["каждый день"])], "2026-12");
   assert.equal(list.length, 31);
 });
+
+test("интервальное правило: месяц содержит все срабатывания месяца", () => {
+  // «Каждые 60 минут» — 744 срабатывания в декабре. Граница месяца не
+  // должна отрезать последние часы дня.
+  const rule = {
+    id: "i",
+    text: "Проба",
+    enabled: true,
+    schedule: {
+      ...base,
+      kind: "interval",
+      startAt: new Date("2026-12-01T00:00:00Z").toISOString(),
+      intervalMinutes: 60,
+    },
+  };
+  delete rule.schedule.times;
+  const list = occurrencesInMonth([rule], "2026-12");
+  assert.equal(list.length, 744);
+  // Последнее срабатывание месяца — 23:00 по UTC 31 декабря. Дата в местном
+  // поясе при этом уже может быть 1 января, поэтому сверяем момент, а не
+  // подпись дня.
+  assert.equal(new Date(list.at(-1).at).toISOString(), "2026-12-31T23:00:00.000Z");
+});
