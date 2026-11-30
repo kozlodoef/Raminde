@@ -790,8 +790,16 @@ export default function App() {
       // skipOccurrence сам разбирает прошедшие срабатывания: их нельзя
       // «пропустить», только снять. Сироту (правило уже удалено, запись о
       // показе осталась) снимаем напрямую — иначе карточка не уходила.
+      //
+      // У повтора (ежедневно, каждый четверг) последнего дня нет: удаление
+      // карточки — это «убрать этот день», а всё правило убирает отдельный
+      // ответ в окне выбора. Раньше повтор здесь считался правилом с одной
+      // датой, и одна карточка стирала всю серию.
+      const recurring = rule ? !["dates", "once"].includes(rule.schedule.kind) : false;
       const last =
-        rule && ruleDates(rule).filter((d) => d !== entry.date).length === 0;
+        !!rule &&
+        !recurring &&
+        ruleDates(rule).filter((d) => d !== entry.date).length === 0;
       setState(
         last
           ? await deleteReminder(entry.reminderId)
@@ -822,6 +830,38 @@ export default function App() {
     const [h, m] = time.split(":").map(Number);
     if (h > 23 || m > 59) {
       setMessage("Такого времени не бывает: часы 0–23, минуты 0–59.");
+      return;
+    }
+    // У повтора («каждый четверг») перенести только один день нельзя: в
+    // правиле хранится одно время на все дни. Раньше такая правка молча
+    // превращала повтор в одну дату — человек терял серию. Теперь у повтора
+    // меняется время всего правила: то же действие, что «изменить время
+    // везде», и старое время заменяется новым по всему списку.
+    if (!["dates", "once"].includes(rule.schedule.kind)) {
+      try {
+        const times = [...new Set(rule.schedule.times || [entry.time])];
+        const shifted = {
+          ...rule,
+          schedule: {
+            ...rule.schedule,
+            times: [
+              ...new Set(times.map((t) => (t === entry.time ? time : t))),
+            ].sort(),
+            excludedInstants: [],
+          },
+        };
+        setState(await putReminder(shifted));
+        setTimeEdits((v) => {
+          const next = { ...v };
+          delete next[entry.id];
+          return next;
+        });
+        setEditingTime(null);
+        setMessage("");
+        playUiSound("confirm", { enabled: settings.uiSounds !== false });
+      } catch (e) {
+        setMessage(e.message);
+      }
       return;
     }
     try {
@@ -899,17 +939,27 @@ export default function App() {
     try {
       const times = [...new Set(rule.schedule.times || [])];
       const nextTimes = [...new Set(times.map((t) => (t === event.time ? time : t)))].sort();
-      const shifted = {
-        ...rule,
-        schedule: {
-          ...rule.schedule,
-          kind: "dates",
-          times: nextTimes,
-          // Отметки о пропуске относились к старому времени: после переноса
-          // они бы указывали на момент, которого больше нет.
-          excludedInstants: [],
-        },
-      };
+      // Повтор остаётся повтором: раньше здесь безусловно ставился kind
+      // "dates", и «каждый четверг» после смены времени превращался в одну
+      // дату. Для правила на несколько дат это по-прежнему нужно: без kind
+      // "dates" список дат не удержать.
+      const recurring = !["dates", "once"].includes(rule.schedule.kind);
+      const shifted = recurring
+        ? {
+            ...rule,
+            schedule: { ...rule.schedule, times: nextTimes, excludedInstants: [] },
+          }
+        : {
+            ...rule,
+            schedule: {
+              ...rule.schedule,
+              kind: "dates",
+              times: nextTimes,
+              // Отметки о пропуске относились к старому времени: после
+              // переноса они бы указывали на момент, которого больше нет.
+              excludedInstants: [],
+            },
+          };
       setState(await putReminder(shifted));
       setEditingTimeAll(null);
       setTimeEdits((v) => {
@@ -956,7 +1006,12 @@ export default function App() {
           }
           continue;
         }
-        const others = ruleDates(rule).filter((d) => d !== date);
+        const recurring = rule
+          ? !["dates", "once"].includes(rule.schedule.kind)
+          : false;
+        const others = recurring
+          ? [date]
+          : ruleDates(rule).filter((d) => d !== date);
         try {
           next =
             others.length > 0
@@ -1454,7 +1509,7 @@ export default function App() {
                               playUiSound("delete", {
                                 enabled: settings.uiSounds !== false,
                               });
-                              const scope = rule ? occurrenceScope(rule) : null;
+                              const scope = rule ? occurrenceScope(rule, e.date) : null;
                               if (!scope || !scope.ask) {
                                 removeOne(e);
                                 return;
@@ -1464,7 +1519,7 @@ export default function App() {
                                 rule,
                                 event: e,
                                 ...scope,
-                                wording: scopeWording(rule),
+                                wording: scopeWording(rule, e.date),
                               });
                               setModal("scope");
                             }}
@@ -1480,8 +1535,13 @@ export default function App() {
                             playUiSound("edit", {
                               enabled: settings.uiSounds !== false,
                             });
-                            const scope = occurrenceScope(rule);
-                            if (!scope.ask) {
+                            const scope = occurrenceScope(rule, e.date);
+                            // У повтора «только этот день» для времени
+                            // невозможно: в правиле одно время на все дни.
+                            // Спрашивать не о чем — открываем поле сразу, а
+                            // подпись под ним говорит, что время сменится у
+                            // всего повтора.
+                            if (scope.recurring || !scope.ask) {
                               setEditingTime(e.id);
                               setTimeEdits((v) => ({ ...v, [e.id]: e.time }));
                               return;
@@ -1491,7 +1551,7 @@ export default function App() {
                               rule,
                               event: e,
                               ...scope,
-                              wording: scopeWording(rule),
+                              wording: scopeWording(rule, e.date),
                             });
                             setModal("scope");
                           }}
@@ -1506,6 +1566,11 @@ export default function App() {
                         <FlipTimePicker
                           value={timeEdits[e.id] || e.time}
                           soundEnabled={settings.uiSounds !== false}
+                          note={
+                            rule && !["dates", "once"].includes(rule.schedule.kind)
+                              ? "Новое время применится ко всему повтору."
+                              : undefined
+                          }
                           onChange={(v) =>
                             setTimeEdits((prev) => ({ ...prev, [e.id]: v }))
                           }

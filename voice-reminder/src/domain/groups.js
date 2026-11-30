@@ -625,13 +625,19 @@ export function monthBounds(month) {
 export function occurrencesInMonth(rules, month) {
   const { first, last } = monthBounds(month),
     out = [];
+  // Край месяца в сутках: перебор повтора не должен уходить дальше него.
+  // Раньше nextOccurrences звался с пределом 5000 и для ежедневного правила
+  // проходил 12 лет, для месячного — 400: тысяча событий, из которых в месяц
+  // попадало одно-два. На телефоне один такой расчёт — секунды, а проверок
+  // при сохранении две, поэтому «Готово» висело.
+  const monthEnd = dateEpoch(last);
   rules.forEach((r, index) => {
     if (!r.enabled) return;
     const tz =
         r.schedule.timezoneMode === "fixed" ? r.schedule.timezone : zone(),
       begin = zonedTime(first, "00:00", tz) - 1,
       end = zonedTime(last, "23:59", tz) + 60000;
-    for (const t of nextOccurrences(r.schedule, begin, 5000)) {
+    for (const t of nextOccurrences(r.schedule, begin, 5000, monthEnd)) {
       if (t >= end) break;
       out.push({
         id: r.id + "@" + t,

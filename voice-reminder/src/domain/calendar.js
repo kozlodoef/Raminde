@@ -2,7 +2,56 @@ const DAY = 86400000;
 export const zone = () =>
   Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 export const pad = (n) => String(n).padStart(2, "0");
+
+/**
+ * Смещение пояса на целый месяц, если в нём нет перевода часов.
+ *
+ * Разбор через Intl стоит около 0,15–0,4 мс. Показ месяца — это сотни и
+ * тысячи таких разборов, и на телефоне именно они давали заметный лаг при
+ * сохранении повторов. Смещение пояса внутри месяца не меняется, кроме дней
+ * перевода часов, которые бывают раз в полгода. Поэтому считаем его один раз
+ * на (пояс, месяц) и запоминаем; месяц с переводом часов помечаем «здесь без
+ * перебора не обойтись» — тогда работает прежний путь через Intl.
+ *
+ * Сверяем четыре точки: последний день прошлого месяца, 1-е, 15-е и
+ * последний день этого. Если все четыре совпали, перехода внутри месяца нет.
+ *
+ * @returns {number|null} смещение в мс или null, если в месяце переход.
+ */
+const fastOffsets = new Map();
+function monthOffset(tz, ms) {
+  const d = new Date(ms),
+    y = d.getUTCFullYear(),
+    m = d.getUTCMonth();
+  const key = tz + "|" + y + "-" + m;
+  if (fastOffsets.has(key)) return fastOffsets.get(key);
+  const offsetOf = (at) => {
+    const p = parts(new Date(at), tz);
+    return Date.UTC(p.y, p.m - 1, p.d, p.h, p.min) - Math.floor(at / 60000) * 60000;
+  };
+  const prevLast = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const a = offsetOf(Date.UTC(y, m - 1, prevLast, 12));
+  const b = offsetOf(Date.UTC(y, m, 1, 12));
+  const c = offsetOf(Date.UTC(y, m, 15, 12));
+  const e = offsetOf(Date.UTC(y, m, lastDay, 12));
+  const value = a === b && b === c && c === e ? b : null;
+  // Кеш не должен расти бесконечно при перелистывании календаря на годы.
+  if (fastOffsets.size > 2000) fastOffsets.clear();
+  fastOffsets.set(key, value);
+  return value;
+}
+
 export function localDate(d = new Date(), timeZone = zone()) {
+  // Месяц без перевода часов: дата считается из смещения, без Intl. Разбор
+  // через Intl стоит 0,15 мс, а показ месяца — это сотни вызовов. Результат
+  // тот же: смещение внутри месяца не меняется.
+  const ms = d.getTime();
+  const fixed = monthOffset(timeZone, ms);
+  if (fixed !== null) {
+    const x = new Date(ms + fixed);
+    return `${x.getUTCFullYear()}-${pad(x.getUTCMonth() + 1)}-${pad(x.getUTCDate())}`;
+  }
   const p = parts(d, timeZone);
   return `${p.y}-${pad(p.m)}-${pad(p.d)}`;
 }
@@ -49,6 +98,11 @@ export function zonedTime(date, time, tz) {
     return NaN;
   const [h, m] = time.split(":").map(Number),
     desired = day + h * 3600000 + m * 60000;
+  // Месяц без перевода часов: смещение одно на все дни, Intl не нужен.
+  // В дни перевода часов monthOffset вернёт null, и работа пойдёт прежним
+  // путём ниже — он не менялся.
+  const fixed = monthOffset(tz, day);
+  if (fixed !== null) return desired - fixed;
   let t = desired;
   for (let i = 0; i < 5; i++) {
     const p = parts(new Date(t), tz);
@@ -241,7 +295,19 @@ function matchDay(s, d, anchor) {
     return false;
   return true;
 }
-export function nextOccurrences(s, after = Date.now(), limit = 5) {
+/**
+ * Ближайшие срабатывания расписания.
+ *
+ * @param {object} s — расписание
+ * @param {number} [after] — моменты строго позже этого
+ * @param {number} [limit] — сколько вернуть
+ * @param {number|null} [boundDay] — последний день, который разрешено
+ *   просматривать (эпоха суток, как у dateEpoch). Нужен для показа одного
+ *   месяца: без границы перебор для повтора уходил на 12 лет вперёд и
+ *   выдавал тысячи срабатываний, из которых месяц оставлял одно-два.
+ *   На телефоне это и было «зависание надолго».
+ */
+export function nextOccurrences(s, after = Date.now(), limit = 5, boundDay = null) {
   if (validateSchedule(s).length) return [];
   if (s.kind === "once") {
     const t = new Date(s.at).getTime();
@@ -302,7 +368,10 @@ export function nextOccurrences(s, after = Date.now(), limit = 5) {
           : 12;
   const boundary =
     dateEpoch(localDate(new Date(after), tz)) + 366 * spanYears * DAY;
-  for (let day = start; day < boundary && out.length < limit; day += DAY) {
+  // Граница месяца при показе: за её пределами смотреть нечего.
+  const stop =
+    Number.isFinite(boundDay) && boundDay > 0 ? Math.min(boundary, boundDay + DAY) : boundary;
+  for (let day = start; day < stop && out.length < limit; day += DAY) {
     if (day > until) break;
     const d = new Date(day),
       ds = d.toISOString().slice(0, 10);
@@ -322,13 +391,27 @@ export function nextOccurrences(s, after = Date.now(), limit = 5) {
   }
   return out;
 }
-export const shortTime = (t, tz = zone()) =>
-  new Intl.DateTimeFormat("ru-RU", {
-    timeZone: tz,
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(new Date(t));
+/**
+ * Время «ЧЧ:ММ» в нужном поясе.
+ *
+ * Форматтер кешируется по поясу. Раньше он создавался на каждый вызов, а
+ * стоит это около 0,25 мс: показ месяца — сотни вызовов, и на телефоне
+ * календарь заметно тормозил. Сам результат не меняется.
+ */
+const shortFormatters = new Map();
+export const shortTime = (t, tz = zone()) => {
+  if (!shortFormatters.has(tz))
+    shortFormatters.set(
+      tz,
+      new Intl.DateTimeFormat("ru-RU", {
+        timeZone: tz,
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }),
+    );
+  return shortFormatters.get(tz).format(new Date(t));
+};
 
 /**
  * Единственный текст для случая «время уже прошло».
