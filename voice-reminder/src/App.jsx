@@ -1,5 +1,11 @@
 import { eventCardStyle } from "./lib/event-colors.js";
 import {
+  entryTime,
+  needsDaySplit,
+  occurrenceId,
+  retimeOccurrence,
+} from "./domain/time-edit.js";
+import {
   editorPhrase,
   parseEditor,
   toggleEditorDate,
@@ -827,11 +833,41 @@ export default function App() {
     }
   }
   /**
+   * Открывает правку времени по долгому нажатию.
+   *
+   * Спрашиваем, только когда выбор действительно есть:
+   *  - одиночное напоминание (одна дата) — сразу поле времени;
+   *  - повтор — сразу поле времени, с подписью «применится ко всему повтору»:
+   *    по одному дню повтор перенести нельзя, время в нём одно на все дни;
+   *  - правило на несколько дат — окно «только этот день или все даты».
+   *    Владелец просил именно это: «менять только сегодня или на все
+   *    запланированные даты».
+   */
+  function openTimeEditor(entry, rule) {
+    playUiSound("edit", { enabled: settings.uiSounds !== false });
+    if (needsDaySplit(rule)) {
+      setScope({
+        action: "time",
+        rule,
+        event: entry,
+        ...occurrenceScope(rule, entry.date),
+        wording: scopeWording(rule, entry.date),
+      });
+      setModal("scope");
+      return;
+    }
+    setEditingTime(entry.id);
+    setTimeEdits((v) => ({ ...v, [entry.id]: entryTime(entry) }));
+  }
+  /**
    * Меняет время одного срабатывания.
    *
    * Без окна: показываем поле ввода времени рядом с карточкой. Человек
-   * печатает «19:30», нажимает галочку — и время перенесено. Остальные даты
-   * правила не трогаем: смена времени одного дня не должна двигать серию.
+   * ставит новое время, нажимает «Готово» — и время перенесено. Остальные
+   * даты правила не трогаем: смена времени одного дня не должна двигать
+   * серию. Само правило переноса живёт в domain/time-edit.js и проверяется
+   * тестом: там же описана причина прежнего дефекта «старое время осталось,
+   * новое добавилось».
    */
   async function changeTimeOne(entry, rule) {
     const time = timeEdits[entry.id];
@@ -851,17 +887,7 @@ export default function App() {
     // везде», и старое время заменяется новым по всему списку.
     if (!["dates", "once"].includes(rule.schedule.kind)) {
       try {
-        const times = [...new Set(rule.schedule.times || [entry.time])];
-        const shifted = {
-          ...rule,
-          schedule: {
-            ...rule.schedule,
-            times: [
-              ...new Set(times.map((t) => (t === entry.time ? time : t))),
-            ].sort(),
-            excludedInstants: [],
-          },
-        };
+        const shifted = applyTimeToRule(rule, entry, time);
         setState(await putReminder(shifted));
         setTimeEdits((v) => {
           const next = { ...v };
@@ -877,28 +903,8 @@ export default function App() {
       return;
     }
     try {
-      // Исключаем старое срабатывание и добавляем новое время на эту дату.
-      const shifted = {
-        ...rule,
-        schedule: {
-          ...rule.schedule,
-          kind: "dates",
-          dates: [
-            ...new Set([...(rule.schedule.dates || [entry.date])]),
-          ].sort(),
-          times: [
-            ...new Set(
-              [...(rule.schedule.times || [entry.time]), time].sort(),
-            ),
-          ],
-          excludedInstants: [
-            ...new Set([
-              ...(rule.schedule.excludedInstants || []),
-              entry.at,
-            ]),
-          ],
-        },
-      };
+      // Один день: у него время заменяется, у соседних дней серии — нет.
+      const shifted = retimeOccurrence(rule, entry, time);
       setState(await putReminder(shifted));
       setTimeEdits((v) => {
         const next = { ...v };
@@ -912,6 +918,22 @@ export default function App() {
     } catch (e) {
       setMessage(e.message);
     }
+  }
+  /**
+   * Меняет время во всём правиле: старое время заменяется новым, а моменты,
+   * отмеченные как пропущенные, снимаются — они относились к прежнему
+   * времени. Повтор остаётся повтором, список дат — списком дат.
+   */
+  function applyTimeToRule(rule, entry, time) {
+    const times = [...new Set(rule.schedule.times || [entryTime(entry)])];
+    const oldTime = entryTime(entry);
+    const nextTimes = [
+      ...new Set(times.map((t) => (t === oldTime ? time : t))),
+    ].sort();
+    return {
+      ...rule,
+      schedule: { ...rule.schedule, times: nextTimes, excludedInstants: [] },
+    };
   }
   /**
    * Меняет время на всех датах правила.
@@ -949,8 +971,16 @@ export default function App() {
       return;
     }
     try {
+      // Время показанной карточки берём из самого момента срабатывания:
+      // у правила с несколькими временами строка расписания может не
+      // совпасть с тем, что человек видит. Раньше сравнение шло по
+      // event.time, и при несовпадении старое время оставалось в списке —
+      // после переноса появлялась вторая карточка.
+      const oldTime = entryTime(event);
       const times = [...new Set(rule.schedule.times || [])];
-      const nextTimes = [...new Set(times.map((t) => (t === event.time ? time : t)))].sort();
+      const nextTimes = [
+        ...new Set(times.map((t) => (t === oldTime ? time : t))),
+      ].sort();
       // Повтор остаётся повтором: раньше здесь безусловно ставился kind
       // "dates", и «каждый четверг» после смены времени превращался в одну
       // дату. Для правила на несколько дат это по-прежнему нужно: без kind
@@ -1641,6 +1671,53 @@ export default function App() {
                         (removing.includes(e.id) ? " is-leaving" : "")
                       }
                       style={eventCardStyle(e.color)}
+                      // Удержание — на ВСЕЙ карточке: время, текст, пустое
+                      // место. Владелец: «нажатие в любой области карточки
+                      // напоминания, открывало окно редактирования времени».
+                      // Раньше обработчик стоял на текстовой кнопке, и палец
+                      // на тексте запускал системное выделение слова — окно
+                      // правки не открывалось вообще.
+                      //
+                      // Переключатель удаления и перо живут в своей панели:
+                      // по ним удержание не начинаем, иначе удаление одним
+                      // касанием превращалось бы в правку времени.
+                      onPointerDown={(ev) => {
+                        if (!ev.isPrimary || ev.button !== 0) return;
+                        if (!rule) return;
+                        if (ev.target.closest?.(".agenda-actions")) return;
+                        cardPress.current.cancelled = false;
+                        cardPress.current.x = ev.clientX;
+                        cardPress.current.y = ev.clientY;
+                        clearTimeout(cardPress.current.timer);
+                        cardPress.current.timer = setTimeout(() => {
+                          if (cardPress.current.cancelled) return;
+                          cardPress.current.cancelled = true;
+                          openTimeEditor(e, rule);
+                        }, 600);
+                      }}
+                      // Отмена по сдвигу стала мягче: палец на стекле почти
+                      // всегда смещается на десяток пикселей, и удержание
+                      // срывалось. 24 px — уже осознанный свайп, а не дрожь.
+                      onPointerMove={(ev) => {
+                        if (
+                          Math.hypot(
+                            ev.clientX - cardPress.current.x,
+                            ev.clientY - cardPress.current.y,
+                          ) > 24
+                        ) {
+                          cardPress.current.cancelled = true;
+                          clearTimeout(cardPress.current.timer);
+                        }
+                      }}
+                      onPointerUp={() => clearTimeout(cardPress.current.timer)}
+                      onPointerCancel={() => {
+                        cardPress.current.cancelled = true;
+                        clearTimeout(cardPress.current.timer);
+                      }}
+                      // Системное меню «Копировать / Выделить всё» по долгому
+                      // нажатию здесь не нужно: удержание открывает правку
+                      // времени.
+                      onContextMenu={(ev) => ev.preventDefault()}
                     >
                       <button
                         className="agenda-main"
@@ -1652,55 +1729,14 @@ export default function App() {
                         // Приостановить группу / Удалить группу»). Владелец
                         // сказал: это старое меню надо убрать. Время теперь
                         // правится долгим нажатием, текст — пером рядом.
+                        //
+                        // Само удержание живёт на всей карточке (article ниже),
+                        // а не здесь: владелец сказал «нажатие в любой области
+                        // карточки напоминания». Пока обработчик стоял только
+                        // на текстовой кнопке, долгое нажатие по тексту
+                        // запускало системное выделение слова, и окно правки
+                        // не открывалось.
                         onClick={() => {}}
-                        onPointerDown={(ev) => {
-                          if (!ev.isPrimary || ev.button !== 0) return;
-                          if (!rule) return;
-                          cardPress.current.cancelled = false;
-                          cardPress.current.x = ev.clientX;
-                          cardPress.current.y = ev.clientY;
-                          clearTimeout(cardPress.current.timer);
-                          cardPress.current.timer = setTimeout(() => {
-                            if (cardPress.current.cancelled) return;
-                            cardPress.current.cancelled = true;
-                            playUiSound("edit", {
-                              enabled: settings.uiSounds !== false,
-                            });
-                            const scope = occurrenceScope(rule, e.date);
-                            // У повтора «только этот день» для времени
-                            // невозможно: в правиле одно время на все дни.
-                            if (scope.recurring || !scope.ask) {
-                              setEditingTime(e.id);
-                              setTimeEdits((v) => ({ ...v, [e.id]: e.time }));
-                              return;
-                            }
-                            setScope({
-                              action: "time",
-                              rule,
-                              event: e,
-                              ...scope,
-                              wording: scopeWording(rule, e.date),
-                            });
-                            setModal("scope");
-                          }, 600);
-                        }}
-                        onPointerMove={(ev) => {
-                          if (
-                            Math.hypot(
-                              ev.clientX - cardPress.current.x,
-                              ev.clientY - cardPress.current.y,
-                            ) > 10
-                          ) {
-                            cardPress.current.cancelled = true;
-                            clearTimeout(cardPress.current.timer);
-                          }
-                        }}
-                        onPointerUp={() => clearTimeout(cardPress.current.timer)}
-                        onPointerCancel={() => {
-                          cardPress.current.cancelled = true;
-                          clearTimeout(cardPress.current.timer);
-                        }}
-                        onContextMenu={(ev) => ev.preventDefault()}
                       >
                         <time>{e.time}</time>
                         <span>{e.text}</span>
@@ -2244,7 +2280,7 @@ export default function App() {
             setScope(null);
           }}
           onOne={async () => {
-            const { action, event } = scope;
+            const { action, event, rule } = scope;
             setModal(null);
             setScope(null);
             if (action === "delete") {
@@ -2253,9 +2289,24 @@ export default function App() {
               return;
             }
             if (action === "time") {
-              // Правку времени открываем в самой карточке, не уводя с экрана.
-              setEditingTime(event.id);
-              setTimeEdits((v) => ({ ...v, [event.id]: event.time }));
+              // «Только этот день» у правила на несколько дат: времена в нём
+              // хранятся одним списком на все дни, поэтому сначала отделяем
+              // день в своё напоминание — иначе время поменялось бы везде,
+              // хотя человек выбрал один день. У повтора такого выбора нет:
+              // время в правиле одно, и оно меняется для всей серии.
+              try {
+                if (needsDaySplit(rule)) {
+                  const own = await splitDayAsOwn(rule, event);
+                  const id = occurrenceId(own, event.date, event.time) || own.id;
+                  setEditingTime(id);
+                  setTimeEdits((v) => ({ ...v, [id]: entryTime(event) }));
+                } else {
+                  setEditingTime(event.id);
+                  setTimeEdits((v) => ({ ...v, [event.id]: entryTime(event) }));
+                }
+              } catch (e) {
+                setMessage(e.message);
+              }
             } else {
               // Текст только этого дня: день отделяется в своё напоминание,
               // и уже оно открывается в окне правки текста. Иначе поменялся
