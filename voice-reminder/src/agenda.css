@@ -237,9 +237,16 @@
   border-left: 5px solid var(--danger);
 }
 
+/* Надпись «Удалить всё» — тем же шрифтом, размером и начертанием, что
+ * название события в карточке (.agenda-main span): раньше она шла 15 px
+ * жирным и выбивалась из ряда карточек. Красную роль несёт полоса слева и
+ * переключатель, а не сама надпись. */
 .delete-day-label {
-  font-weight: 700;
-  font-size: 15px;
+  font-family: "Manrope", system-ui, sans-serif;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: -0.005em;
   color: var(--text);
 }
 
