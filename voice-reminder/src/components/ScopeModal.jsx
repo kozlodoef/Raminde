@@ -20,10 +20,28 @@ export default function ScopeModal({
   busy,
 }) {
   const deleting = action === "delete";
+  const editingText = action === "text";
+  const title = deleting
+    ? "Удалить напоминание"
+    : editingText
+      ? "Изменить текст"
+      : "Изменить время";
+  // У текста «только этот день» означает отдельную запись с новым текстом:
+  // остальные дни группы сохранят прежний.
+  const oneLabel = deleting
+    ? `Удалить только ${dateLabel}`
+    : editingText
+      ? `Изменить только ${dateLabel}`
+      : `Изменить время на ${dateLabel}`;
+  const allLabel = deleting
+    ? "Удалить все даты"
+    : editingText
+      ? "Изменить текст везде"
+      : "Изменить время везде";
   return (
     // Креста закрытия нет намеренно: внизу есть «Отмена», и две кнопки,
     // делающие одно и то же, только путают. Заголовок остаётся.
-    <Modal title={deleting ? "Удалить напоминание" : "Изменить время"}>
+    <Modal title={title}>
       {/* Вопроса «только этот день или все?» здесь больше нет: на него
           отвечают сами кнопки, и повторять его словами незачем. */}
       <p>
@@ -31,11 +49,10 @@ export default function ScopeModal({
         {wording ? ` ${wording}` : ""}.
       </p>
       <button className="primary full" disabled={busy} onClick={onOne}>
-        {deleting ? "Удалить только " : "Изменить время на "}
-        {dateLabel}
+        {oneLabel}
       </button>
       <button className="secondary full" disabled={busy} onClick={onAll}>
-        {deleting ? "Удалить все даты" : "Изменить время везде"}
+        {allLabel}
       </button>
       <button className="text-button full" disabled={busy} onClick={onBack}>
         Отмена

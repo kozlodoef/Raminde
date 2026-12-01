@@ -37,7 +37,7 @@ import {
   requestAutostart,
   speakName,
 } from "./domain/repository.js";
-import { localDate, shortTime } from "./domain/calendar.js";
+import { localDate, shortTime, zonedTime } from "./domain/calendar.js";
 import {
   colorFor,
   buildGroup,
@@ -64,9 +64,8 @@ import { Modal, Toggle, AlarmBox, Icon } from "./ReminderControls.jsx";
 import NavIcon from "./components/NavIcon.jsx";
 import WelcomeModal from "./components/WelcomeModal.jsx";
 import DateConflictBubble from "./components/DateConflictBubble.jsx";
-import EventModal from "./components/EventModal.jsx";
-import DeleteGroupModal from "./components/DeleteGroupModal.jsx";
 import ScopeModal from "./components/ScopeModal.jsx";
+import TextModal from "./components/TextModal.jsx";
 import FlipTimePicker from "./components/FlipTimePicker.jsx";
 import AccessModal from "./components/AccessModal.jsx";
 import PrivacyModal from "./components/PrivacyModal.jsx";
@@ -92,6 +91,7 @@ import {
   applyHourChoice,
   wantsTimeConfirm as wantsTimeConfirmDraft,
   shiftMonth,
+  uid,
 } from "./domain/draft-model.js";
 import "./planner.css";
 import "./agenda.css";
@@ -133,7 +133,6 @@ export default function App() {
     [name, setName] = useState(""),
     [email, setEmail] = useState(""),
     [key, setKey] = useState(""),
-    [editing, setEditing] = useState(null),
     [editorFont, setEditorFont] = useState(0),
     [dayFilter, setDayFilter] = useState(null),
     // Выбор «только это событие / все» при удалении и смене времени.
@@ -145,6 +144,10 @@ export default function App() {
     // Правка времени сразу на всех датах: { rule, event }. Нужна, чтобы
     // «Изменить время везде» меняло время на месте, а не уводило на главную.
     [editingTimeAll, setEditingTimeAll] = useState(null),
+    // Правка текста пером: { rule, event } и признак сохранения. Отдельное
+    // окно, чтобы человек не стёр заодно дату и время.
+    [textEdit, setTextEdit] = useState(null),
+    [textSaving, setTextSaving] = useState(false),
     // Поле ввода в фокусе: подсказка на это время скрывается.
     [editorFocused, setEditorFocused] = useState(false),
     // Переспрос о двусмысленном разборе: «в час» — 13:00 или 01:00,
@@ -199,7 +202,11 @@ export default function App() {
     // Даты из речи доступны всем: ограничение платной версии снято.
     // Оставляем в ref, чтобы обработчики голосовой сессии видели текущее
     // значение и не зависели от момента создания.
-    datesFromSpeech = useRef(true);
+    datesFromSpeech = useRef(true),
+    // Долгое нажатие на карточку события. Храним точку нажатия и таймер:
+    // короткое касание не должно открывать правку времени, иначе обычная
+    // попытка «просто посмотреть» будет всё время что-то открывать.
+    cardPress = useRef({ x: 0, y: 0, cancelled: false, timer: null });
   draftRef.current = draft;
   // Запись в состояние с одновременным обновлением «живой» копии.
   //
@@ -409,7 +416,7 @@ export default function App() {
     if (modal) {
       // Подтверждение удаления возвращает в карточку, а не на экран:
       // иначе человек терял контекст и не понимал, что удалил.
-      setModal(modal === "delete" ? "event" : null);
+      setModal(modal === "delete" ? null : modal);
       return true;
     }
     if (voice !== "idle" || busy) {
@@ -762,7 +769,6 @@ export default function App() {
     setMessage("");
     setNote("");
     showLive("");
-    setEditing(null);
     // Поле снова показывает черновик: своего текста у человека в нём нет.
     showTyped(false);
   }
@@ -1159,7 +1165,6 @@ export default function App() {
       // под полем, а не пузырём поверх экрана.
       setNote(dateNote(current));
       setMessage("");
-      setEditing(null);
       // Поле не очищается сразу: распознанная фраза остаётся видимой
       // SHOWN_AFTER_SAVE_MS. Раньше очистка шла в этом же действии, и текст
       // жил на экране 250–570 мс — прочитать его было невозможно (жалоба
@@ -1184,6 +1189,147 @@ export default function App() {
       saving.current = false;
       setBusy(false);
     }
+  }
+  /**
+   * Отделяет один день группы в самостоятельное напоминание.
+   *
+   * Нужно для правки текста «только в этот день»: текст в приложении хранится
+   * у всей группы сразу, поэтому «поменять текст только одного дня» можно
+   * только отделив этот день в своё напоминание. Новая запись повторяет текст
+   * и время исходной, а в группе этот день исключается — иначе на один момент
+   * пришлось бы два напоминания, а правило «одно напоминание на одно время»
+   * не разрешает этого.
+   *
+   * Возвращает новое напоминание, чтобы его же открыть в редакторе.
+   */
+  async function splitDayAsOwn(rule, entry) {
+    const kind = rule.schedule.kind;
+    const single = {
+      ...rule,
+      id: uid(),
+      enabled: true,
+      // Фраза редактирования привязана к тексту и датам. Если её не
+      // переписать, редактор покажет прежнюю фразу исходной группы — и
+      // человек будет править текст, которого уже нет на карточке.
+      phrase: "",
+      selectedDates: [],
+      dates: [entry.date],
+      times: [entry.time],
+      schedule: {
+        kind: "dates",
+        dates: [entry.date],
+        times: [entry.time],
+        timezone: rule.schedule.timezone,
+        excludedInstants: [],
+      },
+    };
+    // Фразу собираем явно из текста, времени и дня. Брать editorPhrase здесь
+    // нельзя: она опирается на старый phrase, и в поле ввода оказалась бы
+    // фраза всей группы («Завтра и 4 декабря …») у одного дня.
+    single.phrase = `${dateLabel(entry.date)} в ${entry.time} ${single.text}`;
+    let rest;
+    if (kind === "dates") {
+      rest = {
+        ...rule,
+        schedule: {
+          ...rule.schedule,
+          dates: ruleDates(rule, entry.date).filter((d) => d !== entry.date),
+        },
+      };
+      // Группа без дней не должна висеть включённой.
+      if (!rest.schedule.dates.length) rest.enabled = false;
+    } else {
+      // Повтор: исключаем конкретный момент, остальная серия цела.
+      rest = {
+        ...rule,
+        schedule: {
+          ...rule.schedule,
+          excludedInstants: [
+            ...new Set([
+              ...(rule.schedule.excludedInstants || []),
+              zonedTime(entry.date, entry.time, rule.schedule.timezone),
+            ]),
+          ],
+        },
+      };
+    }
+    // У группы тоже переписываем фразу: в ней остался день, который теперь
+    // живёт отдельно. Иначе, открыв группу пером, человек увидел бы в поле
+    // дату, которой в группе больше нет.
+    rest.phrase = "";
+    rest.dates = rest.schedule.dates || rule.dates;
+    rest.times = rest.schedule.times || rule.times;
+    rest.phrase =
+      rest.dates?.length && rest.times?.length
+        ? `${rest.dates.map(dateLabel).join(", ")} в ${rest.times.join(", ")} ${rest.text}`
+        : `${rest.text}`;
+    // Порядок важен, и раньше он был неверным: новое напоминание создавалось
+    // первым, а день ещё оставался в группе. Проверка «одно напоминание на
+    // одно время» срабатывала, отделение падало с сообщением «На это время
+    // назначено другое напоминание», и человек видел ошибку вместо правки.
+    // Поэтому сначала освобождаем день в группе, потом занимаем его новым.
+    await putReminder(rest);
+    try {
+      await putReminder(single);
+    } catch (e) {
+      // Новое напоминание не создалось — возвращаем группу как было, иначе
+      // день просто пропал бы из расписания без всякого напоминания.
+      await putReminder(rule);
+      setState(await getState());
+      throw e;
+    }
+    setState(await getState());
+    return single;
+  }
+  /**
+   * Открывает окно правки ТЕКСТА (перо в карточке).
+   *
+   * Раньше перо уводило в общий редактор на главной, где поле — целая фраза
+   * с датой и временем. Стирая из поля «лишнее», человек вместе с текстом
+   * стирал и расписание: проверено на телефоне — правка текста там просто не
+   * сохранялась. Здесь правится один текст, расписание не трогается.
+   */
+  function openTextEditor(rule, event) {
+    setTextEdit({ rule, event });
+    setModal("text");
+  }
+  /** Сохраняет новый текст, не меняя ни одной даты и ни одного времени. */
+  async function saveTextOnly(newText) {
+    const target = textEdit;
+    if (!target) return;
+    setTextSaving(true);
+    try {
+      // Гарантия «одно напоминание на одно время»: заменяем только текст,
+      // расписание берём у самого правила байт в байт.
+      const next = { ...target.rule, text: newText, phrase: "" };
+      next.phrase = descriptionForText(next);
+      setState(await putReminder(next));
+      setModal(null);
+      setTextEdit(null);
+      setMessage("Текст напоминания изменён.");
+      playUiSound("confirm", { enabled: settings.uiSounds !== false });
+    } catch (e) {
+      setMessage(e.message);
+    } finally {
+      setTextSaving(false);
+    }
+  }
+  /**
+   * Короткая подпись «когда» для карточки и редактора: «02.12 в 15:30».
+   * Нужна, чтобы после правки текста фраза правила описывала его же дни,
+   * а не дни, которых в нём уже нет.
+   */
+  function descriptionForText(r) {
+    const days = r.schedule?.dates || r.dates || [];
+    const times = r.schedule?.times || r.times || [];
+    const kind = r.schedule?.kind;
+    if (kind && !["dates", "once"].includes(kind)) {
+      // У повтора дат-списка нет: подписываемся самим текстом и временем.
+      return `${(times.length ? times.map((t) => `в ${t}`).join(", ") + " " : "")}${r.text}`;
+    }
+    if (days.length && times.length)
+      return `${days.map(dateLabel).join(", ")} в ${times.join(", ")} ${r.text}`;
+    return r.text;
   }
   function editRule(r) {
     if (recording.current || starting.current) {
@@ -1213,7 +1359,6 @@ export default function App() {
     // Открываем правку сохранённого: в поле показывается фраза из черновика,
     // пока человек не тронул его сам.
     showTyped(false);
-    setEditing(r.id);
     setTab("home");
     if (r.schedule.kind === "dates") setMonth(r.schedule.dates[0].slice(0, 7));
   }
@@ -1404,16 +1549,31 @@ export default function App() {
           <section className="agenda">
             <header className="page-title events-title">
               <h1>События</h1>
-              <button
-                className="text-button back-home"
-                onClick={() => {
-                  setTab("home");
-                  setDayFilter(null);
-                  setMessage("");
-                }}
-              >
-                ← Назад
-              </button>
+              <div className="events-tools">
+                {/* Шестерёнка здесь, чтобы в настройки можно было попасть
+                    прямо из «Событий»: раньше путь был только через главную. */}
+                <button
+                  className="icon-button settings-link"
+                  aria-label="Настройки"
+                  disabled={voiceActive || busy}
+                  onClick={() => {
+                    setTab("settings");
+                    setMessage("");
+                  }}
+                >
+                  <NavIcon name="settings" />
+                </button>
+                <button
+                  className="text-button back-home"
+                  onClick={() => {
+                    setTab("home");
+                    setDayFilter(null);
+                    setMessage("");
+                  }}
+                >
+                  ← Назад
+                </button>
+              </div>
             </header>
             {/* День и число событий. Переключателя месяца здесь больше нет:
                 в раздел приходят из календаря за конкретным днём, а листать
@@ -1478,11 +1638,63 @@ export default function App() {
                     >
                       <button
                         className="agenda-main"
-                        onClick={() => {
+                        aria-label={`${e.time} ${e.text}. Удерживайте, чтобы изменить время.`}
+                        // Короткое нажатие больше ничего не открывает.
+                        //
+                        // Раньше здесь открывалось старое меню группы
+                        // («Изменить группу / Пропустить это срабатывание /
+                        // Приостановить группу / Удалить группу»). Владелец
+                        // сказал: это старое меню надо убрать. Время теперь
+                        // правится долгим нажатием, текст — пером рядом.
+                        onClick={() => {}}
+                        onPointerDown={(ev) => {
+                          if (!ev.isPrimary || ev.button !== 0) return;
                           if (!rule) return;
-                          setEditing({ rule, event: e });
-                          setModal("event");
+                          cardPress.current.cancelled = false;
+                          cardPress.current.x = ev.clientX;
+                          cardPress.current.y = ev.clientY;
+                          clearTimeout(cardPress.current.timer);
+                          cardPress.current.timer = setTimeout(() => {
+                            if (cardPress.current.cancelled) return;
+                            cardPress.current.cancelled = true;
+                            playUiSound("edit", {
+                              enabled: settings.uiSounds !== false,
+                            });
+                            const scope = occurrenceScope(rule, e.date);
+                            // У повтора «только этот день» для времени
+                            // невозможно: в правиле одно время на все дни.
+                            if (scope.recurring || !scope.ask) {
+                              setEditingTime(e.id);
+                              setTimeEdits((v) => ({ ...v, [e.id]: e.time }));
+                              return;
+                            }
+                            setScope({
+                              action: "time",
+                              rule,
+                              event: e,
+                              ...scope,
+                              wording: scopeWording(rule, e.date),
+                            });
+                            setModal("scope");
+                          }, 600);
                         }}
+                        onPointerMove={(ev) => {
+                          if (
+                            Math.hypot(
+                              ev.clientX - cardPress.current.x,
+                              ev.clientY - cardPress.current.y,
+                            ) > 10
+                          ) {
+                            cardPress.current.cancelled = true;
+                            clearTimeout(cardPress.current.timer);
+                          }
+                        }}
+                        onPointerUp={() => clearTimeout(cardPress.current.timer)}
+                        onPointerCancel={() => {
+                          cardPress.current.cancelled = true;
+                          clearTimeout(cardPress.current.timer);
+                        }}
+                        onContextMenu={(ev) => ev.preventDefault()}
                       >
                         <time>{e.time}</time>
                         <span>{e.text}</span>
@@ -1526,28 +1738,29 @@ export default function App() {
                           />
                           <span aria-hidden="true" />
                         </label>
-                        {/* Перо меняет время: тот же выбор «одно / все». */}
+                        {/* Перо правит ТЕКСТ напоминания.
+                            Раньше здесь менялось время, а по нажатию на
+                            карточку открывалось старое меню группы. Владелец
+                            попросил наоборот: долгое нажатие — время, перо —
+                            текст. У группового напоминания спрашиваем, менять
+                            текст только здесь или везде. */}
                         <button
                           className="agenda-pen"
-                          aria-label="Изменить время"
+                          aria-label="Изменить текст напоминания"
                           onClick={() => {
                             if (!rule) return;
                             playUiSound("edit", {
                               enabled: settings.uiSounds !== false,
                             });
                             const scope = occurrenceScope(rule, e.date);
-                            // У повтора «только этот день» для времени
-                            // невозможно: в правиле одно время на все дни.
-                            // Спрашивать не о чем — открываем поле сразу, а
-                            // подпись под ним говорит, что время сменится у
-                            // всего повтора.
-                            if (scope.recurring || !scope.ask) {
-                              setEditingTime(e.id);
-                              setTimeEdits((v) => ({ ...v, [e.id]: e.time }));
+                            // Если это одиночное напоминание — спрашивать не о
+                            // чем, сразу открываем окно правки текста.
+                            if (!scope.ask) {
+                              openTextEditor(rule, e);
                               return;
                             }
                             setScope({
-                              action: "time",
+                              action: "text",
                               rule,
                               event: e,
                               ...scope,
@@ -2030,10 +2243,23 @@ export default function App() {
             setScope(null);
             if (action === "delete") {
               await removeOne(event);
-            } else {
+              playUiSound("confirm", { enabled: settings.uiSounds !== false });
+              return;
+            }
+            if (action === "time") {
               // Правку времени открываем в самой карточке, не уводя с экрана.
               setEditingTime(event.id);
               setTimeEdits((v) => ({ ...v, [event.id]: event.time }));
+            } else {
+              // Текст только этого дня: день отделяется в своё напоминание,
+              // и уже оно открывается в окне правки текста. Иначе поменялся
+              // бы текст всей группы — а человек выбрал «только этот день».
+              try {
+                const own = await splitDayAsOwn(scope.rule, event);
+                openTextEditor(own, event);
+              } catch (e) {
+                setMessage(e.message);
+              }
             }
             playUiSound("confirm", { enabled: settings.uiSounds !== false });
           }}
@@ -2049,64 +2275,21 @@ export default function App() {
                 setState(await deleteReminder(rule.id));
                 // Карточки уже нет — подтверждение пузырём не нужно.
                 setMessage("");
-              } else {
+              } else if (action === "time") {
                 // Время меняем на месте: человек просил поправить время, а не
                 // открыть редактор на другом экране.
                 playUiSound("edit", { enabled: settings.uiSounds !== false });
                 changeTimeAll(rule, event);
+              } else {
+                // Текст всей группы: то же окно правки, расписание не
+                // трогается. Раньше здесь открывался общий редактор на
+                // главной, и правка текста заодно теряла дату и время.
+                playUiSound("edit", { enabled: settings.uiSounds !== false });
+                openTextEditor(rule, event);
               }
             } catch (e) {
               setMessage(e.message);
             }
-          }}
-        />
-      )}
-      {modal === "event" && editing?.rule && (
-        <EventModal
-          rule={editing.rule}
-          event={editing.event}
-          busy={busy}
-          voiceActive={voiceActive}
-          onClose={() => {
-            setEditing(null);
-            setModal(null);
-          }}
-          onEdit={() => {
-            editRule(editing.rule);
-            setModal(null);
-          }}
-          onSkip={async () => {
-            const r = editing.rule;
-            try {
-              setState(await skipOccurrence(r.id, editing.event.at));
-              setModal(null);
-            } catch (e) {
-              setMessage(e.message);
-            }
-          }}
-          onToggle={async () => {
-            try {
-              if (editing.rule.enabled)
-                setState(
-                  await putReminder({ ...editing.rule, enabled: false }),
-                );
-              else await persist({ ...editing.rule, enabled: true });
-              setModal(null);
-            } catch (e) {
-              setMessage(e.message);
-            }
-          }}
-          onDelete={() => setModal("delete")}
-        />
-      )}
-      {modal === "delete" && editing?.rule && (
-        <DeleteGroupModal
-          rule={editing.rule}
-          onBack={() => setModal("event")}
-          onConfirm={async () => {
-            setState(await deleteReminder(editing.rule.id));
-            setModal(null);
-            setEditing(null);
           }}
         />
       )}
@@ -2134,6 +2317,17 @@ export default function App() {
               .then(setBill)
               .catch((e) => setMessage(e.message))
           }
+        />
+      )}
+      {modal === "text" && textEdit && (
+        <TextModal
+          text={textEdit.rule.text}
+          saving={textSaving}
+          onSave={saveTextOnly}
+          onClose={() => {
+            setModal(null);
+            setTextEdit(null);
+          }}
         />
       )}
       {alarm && (

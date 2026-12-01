@@ -94,7 +94,13 @@
 .agenda-main {
   flex: 1;
   display: flex;
-  align-items: center;
+  /* Время стоит на одной линии с ПЕРВОЙ строкой текста, а не по центру
+   * всего блока. Раньше здесь было center: у длинного напоминания текст
+   * переносился на 5 строк, время уезжало в середину и прижималось вплотную
+   * к третьей строке — на телефоне это читалось как «09:00записаться на»
+   * (замер: текст 168 px высотой, время по центру на 314 px, зазор 0).
+   * Теперь начало блока сверху, и время всегда рядом с первой строкой. */
+  align-items: flex-start;
   gap: 14px;
   min-height: 44px;
   border: 0;
@@ -117,8 +123,12 @@
   font-size: 26px;
   font-weight: 500;
   min-width: 62px;
+  /* Чуть выше первой строки: крупные цифры иначе «висят» ниже текста,
+   * потому что их строка выше. */
+  margin-top: -2px;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .agenda-main span {
@@ -130,15 +140,23 @@
   font-weight: 400;
   line-height: 1.5;
   letter-spacing: -0.005em;
+  /* Длинный текст переносится, а не выпирает из карточки: без min-width: 0
+   * флекс-элемент не сжимается уже своего содержимого. */
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .agenda-actions {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  /* Переключатель и перо стоят у первой строки, а не по центру высокой
+   * карточки: у длинного текста они иначе уезжают в середину и «плавают»
+   * отдельно от своего напоминания. */
+  justify-content: flex-start;
   gap: 6px;
   padding-left: 4px;
+  flex-shrink: 0;
 }
 
 /* Переключатель удаления. Выглядит как тумблер, но это отметка «убрать»:
@@ -426,4 +444,57 @@
   .flip-in {
     display: none;
   }
+}
+
+/* Шапка «Событий»: шестерёнка и «Назад» в один ряд справа.
+ * Раньше здесь была только кнопка «Назад», и в настройки из раздела
+ * событий попасть было нельзя — путь был один, через главную. */
+.events-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.events-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Шестерёнка того же вида, что на главной, но чуть меньше — она стоит
+ * рядом с текстовой кнопкой «Назад», а не одна в шапке. */
+.events-tools .settings-link {
+  width: 36px;
+  height: 36px;
+  color: var(--muted);
+}
+
+.events-tools .settings-link:hover {
+  color: var(--text);
+  background: var(--soft);
+}
+
+/* Поле правки одного текста в окне «Текст напоминания».
+ * Отдельный класс, а не общий стиль поля главной: здесь текст короткий и
+ * многострочный, и рядом нет календаря. */
+.text-edit-area {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 4px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--soft);
+  color: var(--text);
+  font-family: "Manrope", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 88px;
+}
+
+.text-edit-area:focus {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
 }
