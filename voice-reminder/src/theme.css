@@ -30,7 +30,32 @@
   --display: 'Oswald', 'Arial Narrow', sans-serif;
   font-family: 'Manrope', system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
-body { -webkit-font-smoothing: antialiased; }
+body {
+  -webkit-font-smoothing: antialiased;
+  /*
+   * Текст в приложении не выделяется.
+   *
+   * Владелец: «убрать выделение (копирование) текста везде в остальных
+   * местах, а то стоит прикоснуться к тексту или меню, тут же всё
+   * выделяется. Это некрасиво». На телефоне случайное касание с задержкой
+   * превращало абзац в синюю заливку с системным меню «Копировать», а по
+   * долгому нажатию у нас открывается правка времени — жест отбирал Android.
+   * Запрет стоит на body, а не на каждой карточке: новая разметка иначе
+   * снова оказалась бы выделяемой.
+   */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+/* Исключение — поля, куда текст набирают и правят: там выделение и
+ * постановка курсора обязательны, поэтому оно возвращается явно. */
+input,
+textarea,
+select,
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
 button, input, textarea, select { -webkit-tap-highlight-color: transparent; }
 button { transition: background .18s ease, color .18s ease, transform .18s ease; }
 button:not(:disabled):active { transform: translateY(1px); }
@@ -141,6 +166,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .sheet .icon-button { border: 1px solid var(--line); }
 .sheet .primary { background: var(--lime); border-color: #182b32; color: #182b32; }
 .sheet .secondary { border-color: var(--line); background: var(--soft); color: var(--text); }
+/* Вторая кнопка окна «Изменить время:» — залитая, а не серая.
+ *
+ * Раньше она была secondary: серая рамка на светлом фоне читалась как
+ * выключенная, и владелец не был уверен, что на неё вообще можно нажать
+ * («кажется, что она не активная»). Теперь она синяя: в светлой теме —
+ * тёмно-синяя с кремовым текстом, в тёмной — светло-голубая с тёмным.
+ * Цвет берётся из палитры, поэтому обе темы остаются читаемыми. */
+.sheet .scope-all {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: var(--surface);
+}
 .segmented { border: 1px solid var(--line); border-radius: 999px; background: var(--bg); padding: 4px; }
 .segmented button { border-radius: 999px; font-weight: 600; }
 .segmented .selected { background: var(--cta); color: var(--cta-text); box-shadow: none; }
