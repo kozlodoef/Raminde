@@ -6,7 +6,8 @@
   "description": "Голосовая напоминалка на базе ИИ — распознавание речи, парсинг даты/времени из свободной формы, голосовые напоминания и push-уведомления.",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "node ../tools/check-scope.mjs src && node ../tools/check-imports.mjs src && vite build",
+    "check": "node ../tools/check-scope.mjs src && node ../tools/check-imports.mjs src",
     "preview": "vite preview",
     "test": "node test-parser.mjs && node test-scheduler.mjs && node --test test/*.test.mjs",
     "test:parser": "node test-parser.mjs",

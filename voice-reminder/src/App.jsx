@@ -37,7 +37,12 @@ import {
   requestAutostart,
   speakName,
 } from "./domain/repository.js";
-import { localDate, shortTime, zonedTime } from "./domain/calendar.js";
+import {
+  defaultSchedule,
+  localDate,
+  shortTime,
+  zonedTime,
+} from "./domain/calendar.js";
 import {
   colorFor,
   buildGroup,
@@ -49,6 +54,7 @@ import {
   dailyLimit,
   dateSpeechEnabled,
   isPro,
+  FREE_REMINDERS_PER_DAY,
 } from "./domain/access.js";
 import {
   billingConfigured,
