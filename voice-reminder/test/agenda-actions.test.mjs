@@ -194,17 +194,50 @@ test("часы: 00 → 23 с шагом назад", () => {
   assert.equal(formatTimeDigits(d), "23:00");
 });
 
-test("часы: 10 → 20 с шагом десятков", () => {
-  // Десятки часов сдвигают весь час на 10.
+test("часы: 10 → 11 с шагом десятков", () => {
+  // ДЕФЕКТ 02.12.2026: «с 20 часов сразу перескакивает на 06». Раньше цифра
+  // «десятки часов» сдвигала весь час на 10 (20 + 10 = 30 → 6), и человек не
+  // мог попасть в соседнее значение. Теперь шаг всегда единица.
   let d = parseTimeDigits("10:00");
   d = stepTimeDigit(d, 0, 1);
-  assert.deepEqual(d, [2, 0, 0, 0]);
-  assert.equal(formatTimeDigits(d), "20:00");
+  assert.deepEqual(d, [1, 1, 0, 0]);
+  assert.equal(formatTimeDigits(d), "11:00");
 });
 
-test("минуты: 59 → 09 с шагом десятков", () => {
+test("часы: 20 → 21, а не 06 (единицы часов)", () => {
+  let d = parseTimeDigits("20:00");
+  d = stepTimeDigit(d, 1, 1);
+  assert.equal(formatTimeDigits(d), "21:00");
+});
+
+test("часы: 20 → 19, а не 06 (шаг назад)", () => {
+  let d = parseTimeDigits("20:00");
+  d = stepTimeDigit(d, 0, -1);
+  assert.equal(formatTimeDigits(d), "19:00");
+  d = parseTimeDigits("20:00");
+  d = stepTimeDigit(d, 1, -1);
+  assert.equal(formatTimeDigits(d), "19:00");
+});
+
+test("минуты: 59 → 00 с шагом десятков, час не двигается", () => {
+  // Минуты ходят по кругу 0–59 сами по себе: час от минут не зависит.
   let d = parseTimeDigits("15:59");
   d = stepTimeDigit(d, 2, 1);
-  assert.deepEqual(d, [1, 5, 0, 9]);
-  assert.equal(formatTimeDigits(d), "15:09");
+  assert.deepEqual(d, [1, 5, 0, 0]);
+  assert.equal(formatTimeDigits(d), "15:00");
+});
+
+test("минуты: 15:59 + 1 минута → 15:00, а не 16:00", () => {
+  let d = parseTimeDigits("15:59");
+  d = stepTimeDigit(d, 3, 1);
+  assert.equal(formatTimeDigits(d), "15:00");
+});
+
+test("после часа 23 идёт 00, после минуты 59 — 00", () => {
+  let d = parseTimeDigits("23:59");
+  d = stepTimeDigit(d, 1, 1); // час
+  assert.equal(formatTimeDigits(d), "00:59");
+  d = parseTimeDigits("23:59");
+  d = stepTimeDigit(d, 3, 1); // минута
+  assert.equal(formatTimeDigits(d), "23:00");
 });

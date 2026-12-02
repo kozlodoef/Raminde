@@ -1,9 +1,11 @@
 import { eventCardStyle } from "./lib/event-colors.js";
 import {
+  entryIsPast,
   entryTime,
   needsDaySplit,
   occurrenceId,
   retimeOccurrence,
+  futureDateFor,
 } from "./domain/time-edit.js";
 import {
   editorPhrase,
@@ -844,6 +846,21 @@ export default function App() {
    *    запланированные даты».
    */
   function openTimeEditor(entry, rule) {
+    // Сработавшее напоминание не правится — ни по времени, ни по тексту.
+    //
+    // Требование владельца (02.12.2026): «сработавшие напоминания не должны
+    // никак редактироваться... Их можно только удалить». Раньше удержание
+    // открывало поле времени и у прошедшей карточки: человек ставил новое
+    // время, но день оставался сегодняшним — и в 23 часа любое новое время
+    // оказывалось в прошлом. Правило оставалось без будущих дат, карточка
+    // пропадала из списка. Отсюда и жалоба «напоминание пропадает после
+    // сохранения». Теперь такой карточке доступно только удаление.
+    if (entryIsPast(entry)) {
+      setMessage(
+        "Это напоминание уже сработало. Его нельзя изменить — только удалить.",
+      );
+      return;
+    }
     playUiSound("edit", { enabled: settings.uiSounds !== false });
     if (needsDaySplit(rule)) {
       setScope({
@@ -870,6 +887,15 @@ export default function App() {
    * новое добавилось».
    */
   async function changeTimeOne(entry, rule) {
+    // Страховка на случай, если карточка успела сработать, пока открыто поле:
+    // сработавшее не меняем, только удаляем.
+    if (entryIsPast(entry)) {
+      setEditingTime(null);
+      setMessage(
+        "Это напоминание уже сработало. Его нельзя изменить — только удалить.",
+      );
+      return;
+    }
     const time = timeEdits[entry.id];
     if (!time || !/^\d{1,2}:\d{2}$/.test(time)) {
       setMessage("Укажите время в формате чч:мм, например 19:30.");
@@ -944,7 +970,13 @@ export default function App() {
    * открывается то же перекидное поле, что и для одного дня, но применённое
    * ко всем датам сразу.
    */
-  function changeTimeAll(rule, entry) {
+  async function changeTimeAll(rule, entry) {
+    if (entryIsPast(entry)) {
+      setMessage(
+        "Это напоминание уже сработало. Его нельзя изменить — только удалить.",
+      );
+      return;
+    }
     setEditingTimeAll({ rule, event: entry });
     setTimeEdits((v) => ({ ...v, [entry.id]: entry.time }));
   }
@@ -960,6 +992,13 @@ export default function App() {
     const target = editingTimeAll;
     if (!target) return;
     const { rule, event } = target;
+    if (entryIsPast(event)) {
+      setEditingTimeAll(null);
+      setMessage(
+        "Это напоминание уже сработало. Его нельзя изменить — только удалить.",
+      );
+      return;
+    }
     const time = timeEdits[event.id];
     if (!time || !/^\d{1,2}:\d{2}$/.test(time)) {
       setMessage("Укажите время в формате чч:мм, например 19:30.");
@@ -981,6 +1020,18 @@ export default function App() {
       const nextTimes = [
         ...new Set(times.map((t) => (t === oldTime ? time : t))),
       ].sort();
+      // «Все даты» тоже не должны оставлять правило без будущего: если на
+      // прежних днях новое время уже прошло, дни переезжают на ближайшие, где
+      // оно ещё впереди. Раньше такая правка тихо теряла напоминание: у
+      // правила не оставалось ни одного будущего срабатывания.
+      //
+      // День карточки берём, если списка дат у правила нет: так выглядит
+      // разовое напоминание. Без этой подстановки список получился бы пустым
+      // и правило осталось бы вовсе без дней.
+      const days = rule.schedule.dates?.length
+        ? rule.schedule.dates
+        : [event.date];
+      const movedDates = days.map((d) => futureDateFor(d, time, rule));
       // Повтор остаётся повтором: раньше здесь безусловно ставился kind
       // "dates", и «каждый четверг» после смены времени превращался в одну
       // дату. Для правила на несколько дат это по-прежнему нужно: без kind
@@ -996,7 +1047,10 @@ export default function App() {
             schedule: {
               ...rule.schedule,
               kind: "dates",
-              times: nextTimes,
+              // Дни переносим на ближайшие, где новое время ещё впереди:
+              // иначе у правила не осталось бы будущих срабатываний и
+              // напоминание пропало бы из списка.
+              dates: [...new Set(movedDates)].sort(),              times: nextTimes,
               // Отметки о пропуске относились к старому времени: после
               // переноса они бы указывали на момент, которого больше нет.
               excludedInstants: [],
@@ -1326,6 +1380,14 @@ export default function App() {
    * сохранялась. Здесь правится один текст, расписание не трогается.
    */
   function openTextEditor(rule, event) {
+    // Сработавшее напоминание не правится и по тексту — только удаляется.
+    // Требование владельца (02.12.2026), см. openTimeEditor.
+    if (entryIsPast(event)) {
+      setMessage(
+        "Это напоминание уже сработало. Его нельзя изменить — только удалить.",
+      );
+      return;
+    }
     setTextEdit({ rule, event });
     setModal("text");
   }
@@ -1684,6 +1746,11 @@ export default function App() {
                       onPointerDown={(ev) => {
                         if (!ev.isPrimary || ev.button !== 0) return;
                         if (!rule) return;
+                        // У сработавшего напоминания удержание не начинаем
+                        // вовсе: правка времени ему недоступна (только
+                        // удаление). Сообщение покажет перо, если человек
+                        // попробует изменить текст.
+                        if (entryIsPast(e)) return;
                         if (ev.target.closest?.(".agenda-actions")) return;
                         cardPress.current.cancelled = false;
                         cardPress.current.x = ev.clientX;
@@ -1791,6 +1858,16 @@ export default function App() {
                           aria-label="Изменить текст напоминания"
                           onClick={() => {
                             if (!rule) return;
+                            // Сработавшее напоминание правится только удалением.
+                            // Проверяем до окна выбора: иначе «только этот день»
+                            // успело бы отделить день от серии, а правку мы бы
+                            // потом отклонили.
+                            if (entryIsPast(e)) {
+                              setMessage(
+                                "Это напоминание уже сработало. Его нельзя изменить — только удалить.",
+                              );
+                              return;
+                            }
                             playUiSound("edit", {
                               enabled: settings.uiSounds !== false,
                             });
@@ -1823,8 +1900,8 @@ export default function App() {
                           soundEnabled={settings.uiSounds !== false}
                           note={
                             rule && !["dates", "once"].includes(rule.schedule.kind)
-                              ? "Новое время применится ко всему повтору."
-                              : undefined
+                              ? "Новое время применится ко всему повтору: день недели останется прежним."
+                              : `День: ${dateLabel(e.date)}. Если новое время сегодня уже прошло, напоминание встанет на ближайший день, когда оно ещё впереди.`
                           }
                           onChange={(v) =>
                             setTimeEdits((prev) => ({ ...prev, [e.id]: v }))
@@ -1840,7 +1917,7 @@ export default function App() {
                         <FlipTimePicker
                           value={timeEdits[e.id] || e.time}
                           soundEnabled={settings.uiSounds !== false}
-                          note="Новое время применится ко всем датам этого напоминания."
+                          note="Новое время применится ко всем датам этого напоминания. Дни, где оно уже прошло, переедут на ближайший день с этим временем впереди."
                           onChange={(v) =>
                             setTimeEdits((prev) => ({ ...prev, [e.id]: v }))
                           }
@@ -2281,6 +2358,17 @@ export default function App() {
           }}
           onOne={async () => {
             const { action, event, rule } = scope;
+            // Сработавшее напоминание только удаляется: время и текст у него
+            // не меняются. Проверка до закрытия окна — чтобы окно не закрылось
+            // молча без действия.
+            if (action !== "delete" && entryIsPast(event)) {
+              setModal(null);
+              setScope(null);
+              setMessage(
+                "Это напоминание уже сработало. Его нельзя изменить — только удалить.",
+              );
+              return;
+            }
             setModal(null);
             setScope(null);
             if (action === "delete") {
@@ -2322,6 +2410,17 @@ export default function App() {
           }}
           onAll={async () => {
             const { action, rule, event } = scope;
+            // «Все даты» у сработавшего напоминания означало бы правку текста
+            // или времени всей серии — это тоже запрещено. Удаление всей серии
+            // остаётся доступным.
+            if (action !== "delete" && entryIsPast(event)) {
+              setModal(null);
+              setScope(null);
+              setMessage(
+                "Это напоминание уже сработало. Его нельзя изменить — только удалить.",
+              );
+              return;
+            }
             setModal(null);
             setScope(null);
             try {

@@ -20,7 +20,12 @@
 // Все времена здесь — целые минуты. Секунд и миллисекунд в моменте
 // срабатывания быть не должно: иначе исключение снова не совпадёт.
 
-import { shortTime, zone, zonedTime } from "./calendar.js";
+import {
+  nextDateForTimes,
+  shortTime,
+  zone,
+  zonedTime,
+} from "./calendar.js";
 
 /** Момент срабатывания, округлённый вниз до минуты. */
 export function minuteOf(t) {
@@ -91,6 +96,43 @@ export function needsDaySplit(rule) {
 }
 
 /**
+ * Прошло ли это срабатывание.
+ *
+ * Требование владельца (02.12.2026): «сработавшие напоминания не должны
+ * никак редактироваться, ни по времени, ни по тексту. Их можно только
+ * удалить». Проверка живёт здесь, а не только в разметке карточки: по ней
+ * же закрываются окна выбора «только этот день / все даты», и она
+ * проверяется тестом.
+ */
+export function entryIsPast(entry, now = Date.now()) {
+  const at = minuteOf(entry?.at);
+  return Number.isFinite(at) && at <= now;
+}
+
+/**
+ * День, на который встанет новое время: этот же, а если оно уже прошло —
+ * ближайший, когда оно ещё впереди.
+ *
+ * ДЕФЕКТ, найденный на телефоне 02.12.2026: «при изменении времени
+ * напоминание пропадает после сохранения». Причина: время менялось на этой
+ * же дате, и если новое время на сегодня уже прошло, у правила не оставалось
+ * ни одного будущего срабатывания — карточка исчезала из списка. Для разового
+ * напоминания это была единственная дата. Теперь день пересчитывается так же,
+ * как при вводе новой фразы без даты (nextDateForTimes): время переносится на
+ * ближайший день, когда оно ещё впереди.
+ *
+ * @param {string} date — день показанной карточки «ГГГГ-ММ-ДД»
+ * @param {string} time — новое время «ЧЧ:ММ»
+ * @param {object} rule — правило, из которого берётся часовой пояс
+ * @param {number} now — текущий момент, мс
+ */
+export function futureDateFor(date, time, rule, now = Date.now()) {
+  const at = instantOf(date, time, rule);
+  if (!Number.isFinite(at) || at > now) return date;
+  return nextDateForTimes(new Date(now), [time], tzOf(rule) || zone());
+}
+
+/**
  * Переносит время ОДНОГО срабатывания на эту же дату.
  *
  * Повтор («каждый четверг») переносить по одному дню не умеет: в правиле
@@ -99,22 +141,32 @@ export function needsDaySplit(rule) {
  *
  * @returns {object} копия правила с новым временем
  */
-export function retimeOccurrence(rule, entry, time) {
-  const date = entry.date,
+export function retimeOccurrence(rule, entry, time, now = Date.now()) {
+  const date = futureDateFor(entry.date, time, rule, now),
     oldTime = entryTime(entry),
+    // Момент, который мы создаём. В исключения он попасть НЕ должен.
+    //
+    // ДЕФЕКТ, найденный владельцем 02.12.2026: «если запись в “напоминание на
+    // сегодня” сохранить тем же временем, она бесследно исчезает». Причина:
+    // исключение старого срабатывания совпадало с новым временем, когда время
+    // не меняли, — правило исключало само себя и показ событий не отдавал ни
+    // одной карточки. Раньше это лечили тем, что правка прошедших была
+    // запрещена, но само сохранение тем же временем оставалось ловушкой.
+    fresh = instantOf(date, time, rule),
     // Исключаем и отброшенный до минуты момент из карточки, и старое время
-    // на этот день. Оба числа целые до минуты — так исключение совпадёт с
-    // тем, что показывает список событий.
-    drop = [
-      minuteOf(entry.at),
-      instantOf(date, oldTime, rule),
-    ].filter((t) => Number.isFinite(t)),
+    // на его день. Оба числа целые до минуты — так исключение совпадёт с тем,
+    // что показывает список событий.
+    drop = [minuteOf(entry.at), instantOf(entry.date, oldTime, rule)].filter(
+      (t) => Number.isFinite(t),
+    ),
     excluded = [
       ...new Set([
         ...(rule.schedule.excludedInstants || []).map(minuteOf),
         ...drop,
       ]),
-    ].filter((t) => Number.isFinite(t));
+    ]
+      .filter((t) => Number.isFinite(t))
+      .filter((t) => t !== fresh);
 
   if (rule.schedule.kind === "once") {
     // Разовое остаётся разовым: дата одна, время одно. Раньше здесь
@@ -124,7 +176,7 @@ export function retimeOccurrence(rule, entry, time) {
       schedule: {
         ...rule.schedule,
         kind: "once",
-        at: new Date(instantOf(date, time, rule)).toISOString(),
+        at: new Date(fresh).toISOString(),
         excludedInstants: excluded,
       },
     };
@@ -141,22 +193,46 @@ export function retimeOccurrence(rule, entry, time) {
       "Этот день нужно отделить от серии, прежде чем менять ему время",
     );
 
-  const sameDay = entryTime(entry),
-    times = [...new Set(rule.schedule.times || [])],
-    nextTimes = [
-      ...new Set([
-        ...times.filter((t) => t !== sameDay),
-        time,
-      ]),
-    ].sort();
+  const times = [...new Set(rule.schedule.times || [])],
+    nextTimes = [...new Set([...times.filter((t) => t !== oldTime), time])].sort(),
+    moved = date !== entry.date,
+    // Остались ли на прежнем дне другие времена. Если да — день сохраняем:
+    // в правиле времени хранятся одним списком на все дни, и эти срабатывания
+    // принадлежат именно ему. Если нет — день просто переехал, и пустой
+    // прежний день в списке оставаться не должен.
+    leftBehind = times.filter((t) => t !== oldTime),
+    dates =
+      moved && !leftBehind.length
+        ? [
+            ...new Set(
+              (
+                rule.schedule.dates?.length ? rule.schedule.dates : [entry.date]
+              ).map((d) => (d === entry.date ? date : d)),
+            ),
+          ].sort()
+        : [
+            ...new Set([
+              ...(rule.schedule.dates?.length ? rule.schedule.dates : [entry.date]),
+              ...(moved ? [date] : []),
+            ]),
+          ].sort(),
+    // Если день переехал, на прежнем дне не должно остаться карточки на новом
+    // времени (оно там уже прошло), а на новом — карточек на других временах
+    // этого правила: они принадлежат прежнему дню.
+    ghosts = moved
+      ? [
+          instantOf(entry.date, time, rule),
+          ...leftBehind.map((t) => instantOf(date, t, rule)),
+        ].filter((t) => Number.isFinite(t) && t !== fresh)
+      : [];
   return {
     ...rule,
     schedule: {
       ...rule.schedule,
       kind: "dates",
-      dates: [...new Set(rule.schedule.dates || [date])].sort(),
+      dates,
       times: nextTimes,
-      excludedInstants: excluded,
+      excludedInstants: [...new Set([...excluded, ...ghosts])],
     },
   };
 }
