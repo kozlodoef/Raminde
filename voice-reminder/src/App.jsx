@@ -632,6 +632,80 @@ export default function App() {
     };
   }, [live, draft.phrase, draft.text]);
 
+  // Запоминаем высоту поля ввода до открытия клавиатуры.
+  //
+  // Симптом, который это лечит: при рукописном вводе поле уменьшалось
+  // (490 px → 97 px), потому что всё сжатие экрана забирало оно — оно было
+  // единственным «резиновым» элементом колонки. Теперь высота поля
+  // закрепляется на той, что была в нормальном состоянии, а лишнее
+  // прокручивается снаружи (.planner-content).
+  //
+  // Переменная --editor-lock читается правилом в focus-home.css:
+  // `:root[data-keyboard="open"] .focus-editor { height: var(--editor-lock) }`.
+  //
+  // Меру снимаем, пока клавиатура закрыта: в этот момент высота поля —
+  // настоящая. Когда клавиатура откроется, высота уже уменьшится, и мерить
+  // её было бы поздно.
+  //
+  // Первая попытка делала замер только при появлении экрана (useEffect с
+  // пустыми зависимостями) — и не работала: в тот момент поля на странице
+  // ещё нет, а признак клавиатуры снимается позже. Здесь замер идёт в момент,
+  // когда элемент уже найден, а за появлением поля следит ResizeObserver.
+  const lockEditorHeight = () => {
+    const root = document.documentElement;
+    // Пока клавиатура открыта, высота поля уже уменьшена — мерить её нельзя,
+    // иначе закрепим сжатое состояние как «прежнее».
+    if (root.dataset.keyboard) return;
+    const box = editorRef.current?.closest(".focus-editor");
+    if (!box) return;
+    const natural = Math.round(box.getBoundingClientRect().height);
+    // Проверяем только разумность значения: ноль и отрицательное — это
+    // скрытое поле, а не высота. Верхнего и нижнего порога нет намеренно:
+    // на маленьком экране поле и бывает небольшим (около 100 px), и именно
+    // эту высоту нужно удержать, когда откроется клавиатура.
+    if (natural > 40) root.style.setProperty("--editor-lock", natural + "px");
+  };
+  useEffect(() => {
+    const root = document.documentElement;
+    lockEditorHeight();
+    // Поле появляется позже (переход между разделами) — тогда ResizeObserver
+    // на нём и сработает. Пока элемента нет, следим за появлением через
+    // подписку на изменения, сняв её сразу после находки.
+    let observer = null;
+    let stopWait = null;
+    const attach = () => {
+      const box = editorRef.current?.closest(".focus-editor");
+      if (!box) return false;
+      if (typeof ResizeObserver === "function") {
+        observer = new ResizeObserver(() => lockEditorHeight());
+        observer.observe(box);
+      }
+      lockEditorHeight();
+      return true;
+    };
+    if (!attach()) {
+      const wait = new MutationObserver(() => {
+        if (attach()) wait.disconnect();
+      });
+      wait.observe(document.getElementById("root") || document.body, {
+        childList: true,
+        subtree: true,
+      });
+      stopWait = () => wait.disconnect();
+    }
+    // Клавиатура закрылась — снова снимаем настоящую высоту поля.
+    const watch = new MutationObserver(() => {
+      if (!root.dataset.keyboard) lockEditorHeight();
+    });
+    watch.observe(root, { attributes: true, attributeFilter: ["data-keyboard"] });
+    window.addEventListener("orientationchange", lockEditorHeight);
+    return () => {
+      observer?.disconnect();
+      stopWait?.();
+      watch.disconnect();
+    };
+  }, []);
+
   /**
    * Сообщение, если выбранное время уже прошло.
    *
