@@ -32,6 +32,7 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:windowSoftInputMode="adjustResize"
+            android:screenOrientation="portrait"
             android:enableOnBackInvokedCallback="true"
             android:exported="true">
 
