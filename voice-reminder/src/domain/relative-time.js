@@ -37,8 +37,8 @@ const RB = "(?![\\p{L}\\d])";
  * двадцать минут» встречаются чаще, чем кажется.
  */
 const COUNT_ONES = {
-  ноль: 0, один: 1, одна: 1, одно: 1, два: 2, две: 2, три: 3, четыре: 4,
-  пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10,
+  ноль: 0, один: 1, одна: 1, одно: 1, одну: 1, два: 2, две: 2, три: 3,
+  четыре: 4, пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10,
   одиннадцать: 11, двенадцать: 12, тринадцать: 13, четырнадцать: 14,
   пятнадцать: 15, шестнадцать: 16, семнадцать: 17, восемнадцать: 18,
   девятнадцать: 19,
@@ -60,25 +60,45 @@ const WORDS_SRC =
   sortByLengthDesc(COUNT_TENS).join("|") + "|" +
   sortByLengthDesc(COUNT_ONES).join("|");
 
-/** Число цифрами: «2», «60», «120», «1,5», «2.5». */
-const DIGITS_SRC = "\\d{1,4}(?:[.,]\\d{1,2})?";
-
-/** Сколько: цифры, слово числительного или часть («полтора»). */
-const AMOUNT_SRC =
-  "полтора|полторы|" +
-  DIGITS_SRC + "|" +
-  "(?:" +
-  // «сто двадцать пять» — сотни, десятки и единицы подряд.
-  "(?:" + sortByLengthDesc(COUNT_HUNDREDS).join("|") + ")" +
+/**
+ * Число словами целиком: «сорок пять», «сто двадцать», «двадцать».
+ *
+ * Отдельные слова тут не годятся: список альтернатив берёт «сорок» раньше,
+ * чем «сорок пять», и хвост «пять» остаётся неразобранным. Поэтому составное
+ * число собирается явно: сотни, десятки, единицы — по убыванию разряда.
+ */
+const WORD_NUM_SRC =
+  "(?:(?:" + sortByLengthDesc(COUNT_HUNDREDS).join("|") + ")" +
   "(?:[\\s-]+(?:" + sortByLengthDesc(COUNT_TENS).join("|") + "))?" +
   "(?:[\\s-]+(?:" + sortByLengthDesc(COUNT_ONES).join("|") + "))?" +
   "|(?:" + sortByLengthDesc(COUNT_TENS).join("|") + ")" +
   "(?:[\\s-]+(?:" + sortByLengthDesc(COUNT_ONES).join("|") + "))?" +
-  "|" + sortByLengthDesc(COUNT_ONES).join("|") +
-  ")";
+  "|(?:" + sortByLengthDesc(COUNT_ONES).join("|") + "))";
+
+/** Число цифрами: «2», «60», «120», «1,5», «2.5». */
+const DIGITS_SRC = "\\d{1,4}(?:[.,]\\d{1,2})?";
+
+/** Сколько: цифры, слово числительного или часть («полтора»). */
+const AMOUNT_SRC = "полтора|полторы|" + DIGITS_SRC + "|" + WORD_NUM_SRC;
 
 /** Дробная добавка: «с половиной» = +0,5, «с четвертью» = +0,25. */
 const FRACTION = "(?:\\s+с\\s+(половиной|четвертью))?";
+
+/**
+ * Разделитель внутри составного отсчёта: «2 ч 30 мин», «час и десять минут»,
+ * «час, десять минут». Союз «и» люди ставят почти всегда, когда называют
+ * часы и минуты после «через»: без него «через час и десять минут» считалось
+ * одним часом, а «десять минут» оставалось в тексте напоминания.
+ */
+const SEP = "(?:\\s+и\\s+|\\s*,\\s*|\\s+)";
+/** Вставное слово перед числом: «через час и ещё десять минут». */
+const FILLER = "(?:(?:ещё|еще)(?:\\s+и\\s+|\\s+))?";
+
+/** Слово, похожее на глагол действия («позвонить», «поесть», «лечь»). */
+const VERB_AFTER = /(?:[а-яёы]ть|сти)$/;
+// Тот же признак для шаблона: минуты без слова «минут» принимаются, только
+// когда дальше начинается глагол действия («через час и десять позвонить»).
+const VERB_SRC = "[а-яё]+(?:ть|сти)";
 
 /** Значение числа, сказанного словами. null — если это не число. */
 function wordsValue(text) {
@@ -215,13 +235,28 @@ export function findRelative(phrase) {
       let length = after - at + m[0].length;
       // Составная запись: «2 ч 30 мин». Так поле и показывает отсчёт,
       // поэтому фраза из поля обязана разбираться обратно.
-      const second = tail.slice(m[0].length).match(
-        new RegExp("^\\s+(\\d{1,3}|" + WORDS_SRC + ")\\s*(" + UNIT_SRC + ")" + RB, "u"),
+      //
+      // Второй кусок бывает и без единицы: «два часа и сорок пять минут» —
+      // единица названа один раз в начале, дальше только число и слово
+      // «минут». Такой хвост тоже входит в оборот.
+      const afterFirst = tail.slice(m[0].length);
+      const secondWithUnit = afterFirst.match(
+        new RegExp(
+          "^" + FILLER + "(?:" + SEP + ")(" + WORD_NUM_SRC + "|\\d{1,3})" + SEP + "(" + UNIT_SRC + ")" + RB,
+          "u",
+        ),
+      );
+      const secondBare = afterFirst.match(
+        new RegExp(
+          "^" + FILLER + "(?:" + SEP + ")(" + WORD_NUM_SRC + "|\\d{1,3})" +
+            "(?:\\s+минут[а-яё]*)?(?:" + SEP + "(?:" + VERB_SRC + ")|\\s*$)" + RB,
+          "u",
+        ),
       );
       let compound = null;
-      if (second && unitCode(unit) !== unitCode(second[2])) {
-        const extra = amountValue(second[1]);
-        const code2 = unitCode(second[2]);
+      if (secondWithUnit) {
+        const extra = amountValue(secondWithUnit[1]);
+        const code2 = unitCode(secondWithUnit[2]);
         // Второй кусок меньше первого по «весу»: часы + минуты, дни + часы.
         const smaller =
           (unitCode(unit) === "h" && code2 === "min") ||
@@ -229,7 +264,15 @@ export function findRelative(phrase) {
           (unitCode(unit) === "min" && code2 === "s");
         if (extra !== null && smaller) {
           compound = { amount: extra, unit: code2, base: amount, baseUnit: unitCode(unit) };
-          length += second[0].length;
+          length += secondWithUnit[0].length;
+        }
+      } else if (secondBare && unitCode(unit) === "h") {
+        // «два часа и сорок пять минут»: число без единицы после часа — это
+        // минуты. Проверяется только для часа: «два дня десять» неоднозначно.
+        const extra = amountValue(secondBare[1]);
+        if (extra !== null && extra < 60) {
+          compound = { amount: extra, unit: "min", base: amount, baseUnit: "h" };
+          length += secondBare[0].length;
         }
       }
       return build(amount, unit, m[2], length, compound);
@@ -244,7 +287,7 @@ export function findRelative(phrase) {
   //    Группы: 1 — единица, 2 — сколько.
   m = tail.match(
     new RegExp(
-      "^\\s+(" + UNIT_SRC + ")(?:\\s+|\\s*,\\s*)(" + AMOUNT_SRC + ")" + FRACTION + RB,
+      "^\\s+(" + UNIT_SRC + ")" + SEP + FILLER + "(" + AMOUNT_SRC + ")" + FRACTION + RB,
       "u",
     ),
   );
