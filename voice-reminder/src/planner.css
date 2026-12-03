@@ -312,20 +312,21 @@ button {
 button:active {
   transform: scale(0.96);
 }
-/* Кому движение мешает — отключаем, оставляя только изменение цвета. */
+/* Кому движение мешает — отключаем, оставляя только изменение цвета.
+ * Настройка «Анимации» приложения главнее системной — см. lib/motion.js. */
 @media (prefers-reduced-motion: reduce) {
-  .month-card .month-title {
+  :root:not([data-motion="always"]) .month-card .month-title {
     animation: none;
   }
-  .month-card .days.is-leaving-right,
-  .month-card .days.is-leaving-left,
-  .month-card .days.is-entering-left,
-  .month-card .days.is-entering-right {
+  :root:not([data-motion="always"]) .month-card .days.is-leaving-right,
+  :root:not([data-motion="always"]) .month-card .days.is-leaving-left,
+  :root:not([data-motion="always"]) .month-card .days.is-entering-left,
+  :root:not([data-motion="always"]) .month-card .days.is-entering-right {
     animation: none;
   }
-  .icon-button:active,
-  .text-button:active,
-  button:active {
+  :root:not([data-motion="always"]) .icon-button:active,
+  :root:not([data-motion="always"]) .text-button:active,
+  :root:not([data-motion="always"]) button:active {
     transform: none;
   }
 }
@@ -615,7 +616,7 @@ button:active {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  * {
+  :root:not([data-motion="always"]) * {
     scroll-behavior: auto !important;
   }
 }

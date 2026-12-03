@@ -95,7 +95,7 @@ import {
   ruleDates,
 } from "./domain/schedule-dates.js";
 import { playUiSound } from "./lib/ui-sounds.js";
-import { motionMs } from "./lib/motion.js";
+import { motionMs, applyMotionSetting } from "./lib/motion.js";
 import {
   parseNumericInput,
   numericFieldValue,
@@ -405,6 +405,11 @@ export default function App() {
     // Флаг для CSS: в тёмной теме нужны светлые системные значки.
     document.documentElement.dataset.scheme = dark ? "dark" : "light";
   }, [state?.settings.theme, !!state]);
+  useEffect(() => {
+    // Один рычаг для всех анимаций: настройка приложения публикуется
+    // атрибутом на корне документа, его читают и CSS, и lib/motion.js.
+    applyMotionSetting(state?.settings.motion);
+  }, [state?.settings.motion]);
   useEffect(() => {
     if (state && !state.settings.onboarded) setModal("welcome");
   }, [!!state]);
@@ -2277,6 +2282,20 @@ export default function App() {
                   <option value="system">Как на устройстве</option>
                   <option value="light">Светлая</option>
                   <option value="dark">Тёмная</option>
+                </select>
+              </label>
+              {/* Анимации. По умолчанию «как на устройстве»: если в телефоне
+               * включено «удалить анимацию», приложение их не играет.
+               * «Всегда» нужно тем, у кого системная настройка выключена
+               * давно и забыта, а движение в приложении нравится. */}
+              <label className="field">
+                Анимации
+                <select
+                  value={settings.motion || "system"}
+                  onChange={(e) => setting({ motion: e.target.value })}
+                >
+                  <option value="system">Как на устройстве</option>
+                  <option value="always">Всегда</option>
                 </select>
               </label>
             </div>

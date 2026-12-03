@@ -561,24 +561,27 @@
     line-height: 1.5;
   }
 }
+/* Кому движение мешает — гасим кнопку записи и «эхо». Настройка «Анимации»
+ * приложения главнее системной: при data-motion="always" правила не
+ * срабатывают — см. src/lib/motion.js. */
 @media (prefers-reduced-motion: reduce) {
-  .floating-bubble {
+  :root:not([data-motion="always"]) .floating-bubble {
     animation: none;
   }
-  .focus-record,
-  .focus-record.is-ready,
-  .focus-record.is-recording {
+  :root:not([data-motion="always"]) .focus-record,
+  :root:not([data-motion="always"]) .focus-record.is-ready,
+  :root:not([data-motion="always"]) .focus-record.is-recording {
     animation: none;
     transition: none;
   }
   /* Кольцо-«эхо» без анимации превратилось бы в постоянную рамку поверх
    * кнопки — убираем его совсем. Состояние записи по-прежнему видно по
    * цвету и надписи «Готово». */
-  .record-pulse {
+  :root:not([data-motion="always"]) .record-pulse {
     display: none;
   }
-  .record-symbol,
-  .record-label {
+  :root:not([data-motion="always"]) .record-symbol,
+  :root:not([data-motion="always"]) .record-label {
     animation: none;
   }
 }

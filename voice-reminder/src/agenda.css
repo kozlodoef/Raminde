@@ -536,19 +536,22 @@
 
 /* Уважаем системную настройку «меньше движения»: анимации отключаем, но
  * функциональность остаётся. Накладные слои флипа прячем полностью —
- * без анимации старый слой навсегда перекрыл бы новый. */
+ * без анимации старый слой навсегда перекрыл бы новый.
+ *
+ * Настройка «Анимации» приложения главнее системной: при data-motion="always"
+ * ни одно из правил ниже не срабатывает — см. src/lib/motion.js. */
 @media (prefers-reduced-motion: reduce) {
-  .agenda-card,
-  .agenda-main,
-  .agenda-slot,
-  .agenda-switch > span,
-  .agenda-switch > span::after,
-  .agenda-pen {
+  :root:not([data-motion="always"]) .agenda-card,
+  :root:not([data-motion="always"]) .agenda-main,
+  :root:not([data-motion="always"]) .agenda-slot,
+  :root:not([data-motion="always"]) .agenda-switch > span,
+  :root:not([data-motion="always"]) .agenda-switch > span::after,
+  :root:not([data-motion="always"]) .agenda-pen {
     animation: none;
     transition: none;
   }
-  .flip-out,
-  .flip-in {
+  :root:not([data-motion="always"]) .flip-out,
+  :root:not([data-motion="always"]) .flip-in {
     display: none;
   }
 }

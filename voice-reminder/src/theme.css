@@ -221,8 +221,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   --notice: #3e341d; --cta: #d9f34f; --cta-text: #182b32;
 }
 :root[data-theme='dark'] .notice { color: #f8df98; }
+/* Настройка «Анимации» приложения главнее системной — см. lib/motion.js. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
+  :root:not([data-motion="always"]) *,
+  :root:not([data-motion="always"]) *::before,
+  :root:not([data-motion="always"]) *::after { animation: none !important; transition: none !important; }
 }
 /* Filled editor yields room to time chips: keep Done visible. */
 .home-screen .voice-card .event-text:not(.is-empty) { min-height: 64px; height: 64px; }

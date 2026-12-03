@@ -665,9 +665,12 @@ h1 span {
   background: #146ad4;
   color: #fff;
 }
+/* Гашение движения подчиняется настройке приложения: при data-motion="always"
+ * системный запрет не действует (человек выбрал «всегда» осознанно).
+ * Подробности — src/lib/motion.js. */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *:before {
+  :root:not([data-motion="always"]) *,
+  :root:not([data-motion="always"]) *:before {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;

@@ -37,6 +37,9 @@ export const defaults = {
   // Тихие отклики на действия: удаление, изменение, переключение.
   // Отдельно от звука напоминаний: это не сигнал, а подтверждение нажатия.
   uiSounds: true,
+  // Анимации: 'system' — гасить, если в телефоне включено «удалить анимацию»;
+  // 'always' — играть всегда, независимо от настройки телефона.
+  motion: "system",
 };
 const KEY = "raminde.v2";
 /**
@@ -66,6 +69,10 @@ export const REMINDER_MODES = ["voiceAndNotification", "notification"];
 export function normalizeSettings(settings) {
   const next = { ...defaults, ...settings };
   if (!REMINDER_MODES.includes(next.mode)) next.mode = REMINDER_MODES[0];
+  // Настройка анимаций. Понимаем ровно два значения; всё остальное (мусор в
+  // хранилище, чужая версия) сводим к 'system' — тогда поведение совпадает с
+  // прежним, и человек ничего странного не увидит.
+  if (next.motion !== "always") next.motion = "system";
   return next;
 }
 export function emptyState() {
