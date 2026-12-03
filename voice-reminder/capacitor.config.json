@@ -3,6 +3,7 @@
   "appName": "Remind me",
   "webDir": "dist",
   "android": {
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "loggingBehavior": "none"
   }
 }
