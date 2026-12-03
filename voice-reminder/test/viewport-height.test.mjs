@@ -78,11 +78,69 @@ test("при клавиатуре высота уменьшается и ста�
   const env = makeEnv({ windowHeight: 800, viewportHeight: 800 });
   try {
     const stop = watchViewportHeight();
-    // Клавиатура на 300 px: окно прежнее, видимая область меньше.
-    env.setHeights(800, 500);
+    // Клавиатура на 300 px. Так это выглядит на телефоне: WebView уменьшает
+    // и окно, и видимую область — обе величины, а не только одну.
+    env.setHeights(500, 500);
     env.listeners.get("viewport:resize")?.();
     assert.equal(env.props.get("--app-height"), "500px");
     assert.equal(env.props.get("--keyboard-height"), "300px");
+    assert.equal(env.dataset.keyboard, "open");
+    stop();
+  } finally {
+    env.restore();
+  }
+});
+
+// Регрессия В-47. Замер на телефоне (Xiaomi Mi Max 3, Android 10):
+// окно 745 → 459 px, видимая область 745 → 460 px. Разница между ними
+// около 1 px, и прежнее условие «окно минус видимая область больше 120»
+// не срабатывало — признак не появлялся, высота поля не удерживалась,
+// и поле съёживалось до одной строки (278 px → 60 px).
+test("клавиатура видна, даже когда окно уменьшается вместе с видимой областью", () => {
+  const env = makeEnv({ windowHeight: 745, viewportHeight: 745 });
+  try {
+    const stop = watchViewportHeight();
+    assert.equal(env.dataset.keyboard, undefined);
+    // Обе величины уменьшились на 285 px — как на живом устройстве.
+    env.setHeights(459, 460);
+    env.listeners.get("viewport:resize")?.();
+    assert.equal(env.dataset.keyboard, "open");
+    assert.equal(env.props.get("--keyboard-height"), "285px");
+    assert.equal(env.props.get("--app-height"), "460px");
+    stop();
+  } finally {
+    env.restore();
+  }
+});
+
+test("разница в считаные пиксели клавиатурой не считается", () => {
+  const env = makeEnv({ windowHeight: 800, viewportHeight: 800 });
+  try {
+    const stop = watchViewportHeight();
+    // Полоска адреса или системная панель — это не клавиатура.
+    env.setHeights(790, 780);
+    env.listeners.get("viewport:resize")?.();
+    assert.equal(env.dataset.keyboard, undefined);
+    stop();
+  } finally {
+    env.restore();
+  }
+});
+
+// Поворот экрана: в альбомной ориентации полная высота вдвое меньше
+// портретной. Если меру не сбросить, прежнее портретное значение будет
+// выглядеть как открытая клавиатура и включит удержание поля навсегда.
+test("поворот экрана сбрасывает меру полной высоты", () => {
+  const env = makeEnv({ windowHeight: 800, viewportHeight: 800 });
+  try {
+    const stop = watchViewportHeight();
+    env.setHeights(400, 400);
+    env.listeners.get("window:orientationchange")?.();
+    assert.equal(env.dataset.keyboard, undefined);
+    assert.equal(env.props.get("--app-height"), "400px");
+    // Клавиатура в альбомной ориентации по-прежнему распознаётся.
+    env.setHeights(260, 260);
+    env.listeners.get("viewport:resize")?.();
     assert.equal(env.dataset.keyboard, "open");
     stop();
   } finally {
