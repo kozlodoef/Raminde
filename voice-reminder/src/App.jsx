@@ -94,6 +94,7 @@ import {
   ruleDates,
 } from "./domain/schedule-dates.js";
 import { playUiSound } from "./lib/ui-sounds.js";
+import { motionMs } from "./lib/motion.js";
 import {
   parseNumericInput,
   numericFieldValue,
@@ -124,6 +125,16 @@ import "./agenda.css";
  * набирать следующее напоминание.
  */
 const SHOWN_AFTER_SAVE_MS = 2000;
+/**
+ * Сколько длится уезд удаляемой карточки. Должно совпадать с длительностью
+ * анимации .agenda-card.is-leaving в agenda.css (420 мс): список обновляется
+ * ровно тогда, когда движение закончилось. Если меньше — карточка исчезает
+ * на полпути, если больше — на её месте на мгновение остаётся пустое место.
+ *
+ * Если в системе включено «меньше движения», анимация не играет вовсе, и
+ * motionMs() вернёт 0: ждать нечего, карточка убирается сразу.
+ */
+const CARD_LEAVE_MS = 420;
 export default function App() {
   const [state, setState] = useState(null),
     [tab, setTab] = useState("home"),
@@ -497,6 +508,12 @@ export default function App() {
     // новую диктовку, и старый текст не должен стоять в поле.
     clearSavedText();
     setCreating(true);
+    // Отклик на «Начать». Отдельный звук, а не общий щелчок нажатия: человек
+    // нажал главную кнопку и ждёт, что микрофон открывается. На Android
+    // нативная часть подаёт свой сигнал перед SpeechRecognizer, поэтому здесь
+    // звучим только в браузере — иначе на телефоне было бы два звука подряд.
+    if (!isNative())
+      playUiSound("start", { enabled: settings.uiSounds !== false });
     const token = gate.current.next();
     const task = runListen(token);
     recognitionTask.current = task;
@@ -877,8 +894,10 @@ export default function App() {
    */
   async function removeOne(entry) {
     setRemoving((v) => [...v, entry.id]);
+    // Звук стартует вместе с движением, а не после него: карточка уже поехала,
+    // и звук должен совпадать с началом, иначе уезд выглядит беззвучным.
     playUiSound("delete", { enabled: settings.uiSounds !== false });
-    await new Promise((r) => setTimeout(r, 280));
+    await new Promise((r) => setTimeout(r, motionMs(CARD_LEAVE_MS)));
     try {
       const rule = state.reminders.find((r) => r.id === entry.reminderId);
       // Последняя дата правила — удаляем само напоминание, а не только
@@ -1244,7 +1263,7 @@ export default function App() {
     // весь день, а не одна строка.
     setRemoving(targets.map((e) => e.id));
     playUiSound("delete", { enabled: settings.uiSounds !== false });
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, motionMs(CARD_LEAVE_MS)));
     try {
       // Каждый шаг берёт состояние, полученное предыдущим. Если читать
       // исходное состояние, шаги перезапишут друг друга и сохранится
@@ -1673,10 +1692,13 @@ export default function App() {
                   Раньше здесь стояло «remind me.» — английская надпись на
                   главном экране русского приложения. Подпись под иконкой
                   уже «Напомни», а внутри было другое имя: человек видел два
-                  разных названия одного приложения. Точка осталась — это
-                  знак фирменного стиля, а не часть слова. */}
-              <span className="brand-wordmark" aria-label="Напомни">
-                Напомни<span>.</span>
+                  разных названия одного приложения.
+                  Точка заменена на многоточие по просьбе владельца
+                  (03.12.2026): «В названии "Напомни" добавь многоточие в
+                  конце». Три точки остаются знаком фирменного стиля — они
+                  часть надписи, а не знак препинания в предложении. */}
+              <span className="brand-wordmark" aria-label="Напомни...">
+                Напомни<span>...</span>
               </span>
               <button
                 className="icon-button settings-link"

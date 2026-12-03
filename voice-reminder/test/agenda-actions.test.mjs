@@ -67,6 +67,7 @@ test("звуки действий объявлены", () => {
     "edit",
     "month",
     "press",
+    "start",
     "tick",
     "toggle",
   ]);

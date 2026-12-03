@@ -275,7 +275,9 @@
   font-size: 26px;
   line-height: 1.2;
   margin: 0;
-  text-transform: capitalize;
+  /* text-transform: capitalize отсюда убран: он делал заглавной первую букву
+   * каждого слова, и «Декабрь 2026 г.» превращалось в «Декабрь 2026 Г.».
+   * Заглавную у названия месяца ставит код (PlannerCalendar.jsx). */
 }
 .focus-home .month-card .weekdays {
   height: 25px;
