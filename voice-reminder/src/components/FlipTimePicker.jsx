@@ -116,7 +116,7 @@ export default function FlipTimePicker({
                 disabled={!canStepTimeDigit(digits, i, 1, bounds)}
                 onClick={() => step(i, 1)}
               >
-                <Icon name="chev-up" size={14} />
+                <Icon name="chev-up" size={20} />
               </button>
               <FlipDigit value={d} />
               <button
@@ -126,7 +126,7 @@ export default function FlipTimePicker({
                 disabled={!canStepTimeDigit(digits, i, -1, bounds)}
                 onClick={() => step(i, -1)}
               >
-                <Icon name="chev-down" size={14} />
+                <Icon name="chev-down" size={20} />
               </button>
             </div>
           </React.Fragment>
