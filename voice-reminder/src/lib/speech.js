@@ -175,14 +175,20 @@ function startWeb({ lang, onInterim, onEnd, onError, onStart }) {
  * напоминание создаётся только со второй попытки. Поэтому приложение греет
  * движок сразу после запуска.
  *
+ * Возвращает true, если модель была готова уже на момент вызова: тогда событие
+ * «модель готова» больше не придёт, и ждать его бессмысленно. Раньше функция
+ * всегда возвращала true — из-за этого отличить «уже готово» от «начал
+ * грузить» было нельзя, и интерфейс показывал загрузку там, где её не было.
+ *
  * В браузере и при недоступном Vosk — тихая пустышка: там греть нечего.
  */
 export async function warmUpRecognition() {
   if (!isNative()) return false;
-  const { warmUpRecognition: warm, isVoskSupported } = await import("./vosk.js");
+  const { warmUpRecognition: warm, isVoskSupported, voskModelState } =
+    await import("./vosk.js");
   if (!isVoskSupported()) return false;
   await warm();
-  return true;
+  return voskModelState() === "ready";
 }
 
 /**

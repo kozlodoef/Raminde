@@ -101,6 +101,7 @@ import {
   sanitizeLoadMs,
   formatLoadSeconds,
   PROGRESS_DELAY_MS,
+  PROGRESS_MAX_MS,
 } from "./lib/model-status.js";
 import {
   parseNumericInput,
@@ -297,6 +298,12 @@ export default function App() {
     // признак, что приложение работает, — иначе запись выглядит зависшей.
     // Этот признак — тонкая полоска под полем (только полоска, без секунд:
     // цифра живёт в настройках, раздел «Проверка телефона»).
+    //
+    // Гасит полоску только событие «модель готова». Раньше снятие флага висело
+    // на завершении прогрева, и полоска не появлялась никогда: нативный
+    // prepare() отвечает сразу («принял, гружу»), флаг опускался через десятки
+    // миллисекунд, а полоске нужно PROGRESS_DELAY_MS, чтобы показаться. Отказ
+    // убирал признак «идёт загрузка» раньше самой загрузки.
     if (!isNative()) return;
     // Отписку держим снаружи: асинхронная функция не может вернуть уборку
     // эффекту, а подписка осталась бы висеть после размонтирования.
@@ -307,23 +314,28 @@ export default function App() {
         await import("./lib/vosk.js");
       if (!isVoskSupported() || !alive) return;
       setModelMs(sanitizeLoadMs(loadModelMs()));
-      // Модель могла подняться ещё до этого запуска: prepare() отвечает «уже
-      // готово», и повторного события не будет. Без этой проверки полоска
-      // осталась бы на экране навсегда — обещание «грузится» без загрузки.
-      if (voskModelState() === "ready") return;
-      setModelLoading(true);
+      // Подписываемся до прогрева: событие «модель готова» приходит от
+      // нативной части, и если подписаться после, на быстром телефоне оно
+      // успело бы пройти мимо — полоска провисела бы до страховки.
       const off = onModelReady((event) => {
         setModelMs(sanitizeLoadMs(event?.loadMs) ?? loadModelMs());
         setModelLoading(false);
       });
       if (alive) stop = off;
       else off?.();
-      // Ошибка прогрева человеку не показывается: настоящая причина сбоя
-      // проявится при нажатии «Начать». Здесь важно другое — убрать полоску
-      // в любом случае, иначе «грузится» останется на экране навсегда.
-      warmUpRecognition().catch(() => {}).finally(() => {
-        if (alive) setModelLoading(false);
-      });
+      // Модель могла подняться ещё до этого запуска: тогда ждать события
+      // нечего и полоска не нужна. Спрашиваем у прогрева, а не у модуля
+      // распознавания: свой кэш prepareVosk() к этому моменту пуст, и готовая
+      // модель выглядела бы как незагруженная — полоска висела бы при каждой
+      // перезагрузке страницы.
+      //
+      // Ошибку прогрева человеку не показываем: настоящая причина сбоя
+      // проявится при нажатии «Начать». Но и полоску в этом случае не
+      // показываем: она честно обещала бы загрузку, которой уже не будет, и
+      // висела бы до страховки целую минуту.
+      const alreadyReady = await warmUpRecognition().catch(() => false);
+      if (!alive) return;
+      setModelLoading(!alreadyReady && voskModelState() !== "failed");
     })();
     return () => {
       alive = false;
@@ -339,8 +351,14 @@ export default function App() {
       setShowModelBar(false);
       return;
     }
-    const timer = setTimeout(() => setShowModelBar(true), PROGRESS_DELAY_MS);
-    return () => clearTimeout(timer);
+    const shown = setTimeout(() => setShowModelBar(true), PROGRESS_DELAY_MS);
+    // Страховка от вечной полоски: если о готовности так и не сообщили
+    // (загрузка упала), через PROGRESS_MAX_MS признак «идёт» снимается сам.
+    const guard = setTimeout(() => setModelLoading(false), PROGRESS_MAX_MS);
+    return () => {
+      clearTimeout(shown);
+      clearTimeout(guard);
+    };
   }, [modelLoading]);
   useEffect(() => {
     if (!message) return;
