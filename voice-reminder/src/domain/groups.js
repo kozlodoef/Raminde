@@ -13,6 +13,9 @@ import {
 } from "./calendar.js";
 import { parseIntent, scoreConfidence, CONFIDENCE_THRESHOLD } from "./intent.js";
 import { collectDates, stripDatesFromText } from "./date-list.js";
+// Отсчёт («через два с половиной часа») — общий разбор: нужен, чтобы слово
+// «часа» внутри отсчёта не принималось за время суток.
+import { findRelative } from "./relative-time.js";
 import {
   parseClockText,
   minutesAfterHour,
@@ -124,6 +127,34 @@ const hourClause = new RegExp(
 // Окончание задаём явным классом: \w в JavaScript не включает кириллицу,
 // и «кажд\w*» не поймало бы «каждые».
 const countingBefore = /(?:через|кажд[а-яё]*|раз\s+в)\s*$/iu;
+
+/**
+ * Номера отсчётов во фразе: «через два с половиной часа».
+ *
+ * Внутри отсчёта стоит слово «часа», и правила времени принимали его за время
+ * суток: «через два с половиной часа» давало 13:00, а «через полтора часа» —
+ * «через полтора 13:00» в поле. Отсчёт разбирает domain/relative-time.js, и
+ * здесь мы просто вырезаем его диапазоны из строки, по которой ищется время
+ * суток. Позиции считаются по исходной фразе, поэтому вырезаем с конца.
+ */
+function relativeSpans(phrase) {
+  const text = String(phrase || "");
+  const spans = [];
+  let from = 0;
+  for (;;) {
+    const rel = findRelative(text.slice(from));
+    if (!rel) break;
+    spans.push({ index: from + rel.index, length: rel.length });
+    from += rel.index + rel.length;
+    if (from >= text.length) break;
+  }
+  return spans;
+}
+
+/** Попадает ли совпадение времени внутрь отсчёта. */
+function insideRelative(spans, index, length) {
+  return spans.some((s) => index < s.index + s.length && index + length > s.index);
+}
 
 // Минуты сразу после часа — общее правило из лексикона: слово или цифры,
 // но с оглядкой на дату («в 16 25 мая») и на количество («в 8 два хлеба»).
@@ -377,7 +408,12 @@ export function parseGroup(phrase, selectedDates = [], now = new Date(), options
     // «в час» становится «в 13:00», а «в час ночи» — «в 01:00», то есть
     // выглядит как раз как двусмысленная запись, хотя часть суток названа.
     hourDoubts = [];
+  // Отсчёты («через два с половиной часа») время суток не задают: слово
+  // «часа» внутри них — единица отсчёта, а не час дня. Раньше из-за этого
+  // напоминание вставало на завтра 13:00, а текст оставался обрывком.
+  const relativeSpansHere = relativeSpans(phrase);
   for (const m of normalized.matchAll(timeClause)) {
+    if (insideRelative(relativeSpansHere, m.index, m[0].length)) continue;
     const parts = m[1].split(/\s*,\s*(?:в\s+)?|\s+и\s+(?:в\s+)?/u);
     const infos = parts.map((p) => parseTimeInfo(p, normalized));    if (infos.every(Boolean)) {
       for (const info of infos)
@@ -409,6 +445,7 @@ export function parseGroup(phrase, selectedDates = [], now = new Date(), options
   for (const m of normalized.matchAll(hourClause)) {
     // «через два часа» и «каждые два часа» — отсчёт, а не время суток.
     if (countingBefore.test(normalized.slice(0, m.index))) continue;
+    if (insideRelative(relativeSpansHere, m.index, m[0].length)) continue;
     const before = normalized.slice(0, m.index);
     if (/(?<!\p{L})в\s*$/iu.test(before)) continue;
     const info = parseTimeInfo(m[1], normalized);

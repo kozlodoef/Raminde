@@ -11,6 +11,8 @@
 
 // Как выглядит и разбирается время — в одном месте, вместе с разбором.
 import { CLOCK_SRC, parseClockPrefix, formatClock } from "./time-lexicon.js";
+// Отсчёт («через два с половиной часа») — общий разбор с парсером фразы.
+import { findRelative } from "./relative-time.js";
 
 const NUMBERS = {
   ноль: 0,
@@ -351,7 +353,16 @@ function monthOfBareDay(day, now = new Date()) {
 
 export function toDigits(phrase, parsed, now = new Date()) {
   if (typeof phrase !== 'string' || !phrase) return phrase;
-  let out = replaceDates(phrase, now);
+  // Отсчёт («через два с половиной часа») прячем под метку и подставляем в
+  // самом конце. Иначе слова внутри отсчёта перехватываются правилами времени:
+  // «часа» превращалось в «13:00», а «двадцать» в «20:00» — в поле выходило
+  // «через два с половиной 13:00» и «через сто 20:00 минут».
+  const rel = findRelative(phrase);
+  const REL_MARK = '\u0000rel\u0000';
+  let out = rel
+    ? phrase.slice(0, rel.index) + REL_MARK + phrase.slice(rel.index + rel.length)
+    : phrase;
+  out = replaceDates(out, now);
 
   // --- 2. Все словесные формы времени → цифры ---
   //
@@ -617,27 +628,13 @@ export function toDigits(phrase, parsed, now = new Date()) {
     return shortDate(d, now) || full;
   });
 
-  // --- 6. «через два часа» → «через 2 ч», «через полчаса» → «через 30 мин» ---
-  out = out.replace(
-    /(?<!\p{L})через\s+(полчаса|полтора\s+часа|(\d+)\s*час(?:а|ов)?)(?!\p{L})/giu,
-    (full, whole, num) => {
-      const key = whole.toLowerCase().replaceAll('ё', 'е');
-      if (key === 'полчаса') return 'через 30 мин';
-      if (key.startsWith('полтора')) return 'через 90 мин';
-      return num ? `через ${num} ч` : full;
-    },
-  );
-  out = out.replace(
-    new RegExp(
-      '(?<!\\p{L})через\\s+(' + NUMBER_WORD + ')\\s*(час(?:а|ов)?|минут(?:у|ы)?)(?!\\p{L})',
-      'giu',
-    ),
-    (full, numText, unit) => {
-      const n = wordToNumber(numText);
-      if (n === null) return full;
-      return `через ${n} ${unit.toLowerCase().startsWith('час') ? 'ч' : 'мин'}`;
-    },
-  );
+  // --- 6. Возврат отсчёта на место: «через 2 ч 30 мин» ---
+  //
+  // Разбор отсчёта — общий с парсером фразы (domain/relative-time.js), поэтому
+  // в поле и в разборе одно и то же число. Раньше здесь были отдельные шаблоны
+  // на «полчаса» и «полтора часа», и «через два с половиной часа» оставалось
+  // словами, а «часа» переписывалось как время суток.
+  if (rel) out = out.replace(REL_MARK, 'через ' + rel.label);
 
   // Убираем задвоенный предлог: «в четверть седьмого» → замена дала «в в 06:15»,
   // а «на половину восьмого» → «на в 19:30». Оставляем один предлог.

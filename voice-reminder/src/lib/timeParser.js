@@ -17,6 +17,9 @@ import {
 // Даты словами («двадцать пятого декабря») — тоже из общего модуля, чтобы
 // голос, сохранение и поле ввода понимали их одинаково.
 import { spokenDate } from "../domain/dates-spoken.js";
+// Отсчёт («через два с половиной часа», «через 60 минут») — один разбор на
+// все пути: здесь, в тексте поля и при сохранении.
+import { findRelative, relativeDate } from "../domain/relative-time.js";
 
 const NUM_WORDS = {
   ноль: 0,
@@ -289,86 +292,17 @@ export function parseReminder(phrase, baseArg) {
   let relResult = null; // результат для "через N ..."
 
   // ---------- A. "через N минут/часов/дней/недель" ----------
-  // Единица времени. Правая граница — положительный просмотр "пробел или конец",
-  // а НЕ (?!\p{Ll}): та требует, чтобы [а-яё]* остановился ровно перед пробелом,
-  // и если слово длиннее основы ("минуту"), совпадение ломается целиком.
-  const UNIT =
-    "(?:секунд" +
-    RU +
-    "|минут" +
-    RU +
-    "|час" +
-    RU +
-    "|дн" +
-    RU +
-    "|ден" +
-    RU +
-    "|суток" +
-    RU +
-    "|нед" +
-    RU +
-    "|месяц" +
-    RU +
-    ")(?=\\s|$)";
-
-  // Считаем результат "через N <единица>" от base.
-  const relFrom = (n, unit) => {
-    const d = new Date(base);
-    if (unit.startsWith("секунд")) d.setSeconds(d.getSeconds() + Math.round(n));
-    else if (unit.startsWith("минут"))
-      d.setMinutes(d.getMinutes() + Math.round(n));
-    else if (unit.startsWith("час"))
-      d.setMinutes(d.getMinutes() + Math.round(n * 60));
-    else if (/^(дн|ден|суток)/.test(unit))
-      d.setDate(d.getDate() + Math.round(n));
-    else if (unit.startsWith("нед")) d.setDate(d.getDate() + Math.round(n * 7));
-    else d.setMonth(d.getMonth() + Math.round(n));
-    return d;
-  };
-  const applyRel = (m, token) => {
-    // "полтора часа" = 90 минут: wordToNum это слово не знает.
-    const n = wordToNum(token);
-    relResult = relFrom(n === null && /^полтор/.test(token) ? 1.5 : n, m[2]);
-    consumed.push({ match: m[0], index: m.index });
-  };
-
-  // "полчаса" — отдельное слово, а не "<число> <единица>", поэтому проверяем отдельно.
+  // Разбор отсчёта живёт в domain/relative-time.js: раньше шаблон здесь знал
+  // только целые числа и «полтора», и «через два с половиной часа» не
+  // разбиралось вовсе — слово «часа» внутри отсчёта принималось за время суток,
+  // и напоминание вставало на завтра 13:00. Один разбор на все пути: здесь,
+  // в поле ввода (phrase-digits.js) и при сохранении (groups.js).
   {
-    const m = s.match(mkRe(w("через") + "\\s+полчаса" + WB_R));
-    if (m) {
-      const d = new Date(base);
-      d.setMinutes(d.getMinutes() + 30);
-      relResult = d;
-      consumed.push({ match: m[0], index: m.index });
+    const rel = findRelative(s);
+    if (rel) {
+      relResult = relativeDate(rel, base);
+      consumed.push({ match: rel.match, index: rel.index });
     }
-  }
-
-  // "через час", "через минуту", "через неделю" — число не названо, значит один.
-  if (!relResult) {
-    const m = s.match(mkRe(w("через") + "\\s+(" + UNIT + ")" + WB_R));
-    if (m) {
-      relResult = relFrom(1, m[1]);
-      consumed.push({ match: m[0], index: m.index });
-    }
-  }
-
-  // "через два часа", "через двадцать пять минут", "через тридцать минут".
-  // Число берём через NUM_EXPR: он покрывает и одиночные, и составные, и
-  // круглые десятки. Отдельный шаблон для составных не нужен — NUM_EXPR уже
-  // проверяет длинные формы раньше коротких.
-  if (!relResult) {
-    const m = s.match(
-      mkRe(
-        w("через") +
-          "\\s+(полторы|полтора|" +
-          NUM_EXPR +
-          ")\\s+(" +
-          UNIT +
-          ")" +
-          WB_R,
-      ),
-    );
-    if (m) applyRel(m, m[1]);
   }
 
   // ---------- B. Абсолютная дата и время ----------
