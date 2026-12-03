@@ -10,8 +10,11 @@ import {
 } from "../src/domain/schedule-dates.js";
 import { UI_SOUNDS, playUiSound } from "../src/lib/ui-sounds.js";
 import {
-  parseTimeDigits,
+  canStepTimeDigit,
+  digitsToMinutes,
   formatTimeDigits,
+  parseTimeDigits,
+  parseTimeMinutes,
   stepTimeDigit,
 } from "../src/lib/flip-time.js";
 
@@ -165,79 +168,84 @@ test("сборка строки из цифр", () => {
   assert.equal(formatTimeDigits([0, 7, 3, 0]), "07:30");
 });
 
-test("минуты: 59 → 00 с шагом единицы", () => {
-  let d = parseTimeDigits("15:59");
+test("минуты: «единицы минут» — шаг 1, 15:58 → 15:59", () => {
+  let d = parseTimeDigits("15:58");
   d = stepTimeDigit(d, 3, 1);
-  assert.deepEqual(d, [1, 5, 0, 0]);
-  assert.equal(formatTimeDigits(d), "15:00");
+  assert.equal(formatTimeDigits(d), "15:59");
 });
 
-test("минуты: 00 → 59 с шагом назад", () => {
-  let d = parseTimeDigits("00:00");
-  d = stepTimeDigit(d, 3, -1);
-  assert.deepEqual(d, [0, 0, 5, 9]);
-  assert.equal(formatTimeDigits(d), "00:59");
+test("минуты: «десятки минут» — шаг 10, 15:03 → 15:13", () => {
+  // В-37 (жалоба владельца 03.12.2026): «я перевожу десятки минут, а они
+  // переводятся по 1 минуте». Стрелка под разрядом двигает именно разряд.
+  let d = parseTimeDigits("15:03");
+  d = stepTimeDigit(d, 2, 1);
+  assert.equal(formatTimeDigits(d), "15:13");
+  d = parseTimeDigits("15:53");
+  d = stepTimeDigit(d, 2, -1);
+  assert.equal(formatTimeDigits(d), "15:43");
 });
 
-test("часы: 23 → 00 (24 часа не бывает)", () => {
-  // Целый час оборачивается по кругу: после 23:00 идёт 00:00.
-  let d = parseTimeDigits("23:00");
-  d = stepTimeDigit(d, 1, 1);
-  assert.deepEqual(d, [0, 0, 0, 0]);
-  assert.equal(formatTimeDigits(d), "00:00");
-});
-
-test("часы: 00 → 23 с шагом назад", () => {
-  let d = parseTimeDigits("00:00");
-  d = stepTimeDigit(d, 1, -1);
-  assert.deepEqual(d, [2, 3, 0, 0]);
-  assert.equal(formatTimeDigits(d), "23:00");
-});
-
-test("часы: 10 → 11 с шагом десятков", () => {
-  // ДЕФЕКТ 02.12.2026: «с 20 часов сразу перескакивает на 06». Раньше цифра
-  // «десятки часов» сдвигала весь час на 10 (20 + 10 = 30 → 6), и человек не
-  // мог попасть в соседнее значение. Теперь шаг всегда единица.
-  let d = parseTimeDigits("10:00");
+test("часы: «десятки часов» — шаг 10, 12:00 → 22:00", () => {
+  // В-37: «нажимаю перевод десятков часов, а они переводятся по 1 часу».
+  let d = parseTimeDigits("12:00");
   d = stepTimeDigit(d, 0, 1);
-  assert.deepEqual(d, [1, 1, 0, 0]);
-  assert.equal(formatTimeDigits(d), "11:00");
+  assert.equal(formatTimeDigits(d), "22:00");
+  d = parseTimeDigits("12:00");
+  d = stepTimeDigit(d, 0, -1);
+  assert.equal(formatTimeDigits(d), "02:00");
 });
 
-test("часы: 20 → 21, а не 06 (единицы часов)", () => {
+test("часы: «единицы часов» — шаг 1, 20:00 → 21:00", () => {
   let d = parseTimeDigits("20:00");
   d = stepTimeDigit(d, 1, 1);
   assert.equal(formatTimeDigits(d), "21:00");
-});
-
-test("часы: 20 → 19, а не 06 (шаг назад)", () => {
-  let d = parseTimeDigits("20:00");
-  d = stepTimeDigit(d, 0, -1);
-  assert.equal(formatTimeDigits(d), "19:00");
   d = parseTimeDigits("20:00");
   d = stepTimeDigit(d, 1, -1);
   assert.equal(formatTimeDigits(d), "19:00");
 });
 
-test("минуты: 59 → 00 с шагом десятков, час не двигается", () => {
-  // Минуты ходят по кругу 0–59 сами по себе: час от минут не зависит.
-  let d = parseTimeDigits("15:59");
+test("шаг не выходит за 24:00: 20:00 + 10 часов → 24:00, не 06:00", () => {
+  // Прежний дефект В-33: 20 + 10 = 30 → 30 % 24 = 06. Теперь упираемся в
+  // верхний предел, а не оборачиваемся через полночь.
+  let d = parseTimeDigits("20:00");
+  d = stepTimeDigit(d, 0, 1);
+  assert.equal(formatTimeDigits(d), "24:00");
+  assert.equal(digitsToMinutes(d), 24 * 60);
+});
+
+test("шаг не уходит ниже нуля: 05:00 − 10 часов → 00:00", () => {
+  let d = parseTimeDigits("05:00");
+  d = stepTimeDigit(d, 0, -1);
+  assert.equal(formatTimeDigits(d), "00:00");
+});
+
+test("из минуты 55 шаг десятков минут упирается в 24:00", () => {
+  let d = parseTimeDigits("23:55");
   d = stepTimeDigit(d, 2, 1);
-  assert.deepEqual(d, [1, 5, 0, 0]);
-  assert.equal(formatTimeDigits(d), "15:00");
+  assert.equal(formatTimeDigits(d), "24:00");
 });
 
-test("минуты: 15:59 + 1 минута → 15:00, а не 16:00", () => {
-  let d = parseTimeDigits("15:59");
-  d = stepTimeDigit(d, 3, 1);
-  assert.equal(formatTimeDigits(d), "15:00");
+test("нижняя граница держит стрелки: до 12:00 время не опускается", () => {
+  const bounds = { min: 12 * 60, max: 24 * 60 };
+  let d = parseTimeDigits("12:30");
+  d = stepTimeDigit(d, 0, -1, bounds);
+  assert.equal(formatTimeDigits(d), "12:00");
+  assert.equal(canStepTimeDigit(d, 0, -1, bounds), false);
+  assert.equal(canStepTimeDigit(d, 3, -1, bounds), false);
+  assert.equal(canStepTimeDigit(d, 3, 1, bounds), true);
 });
 
-test("после часа 23 идёт 00, после минуты 59 — 00", () => {
-  let d = parseTimeDigits("23:59");
-  d = stepTimeDigit(d, 1, 1); // час
-  assert.equal(formatTimeDigits(d), "00:59");
-  d = parseTimeDigits("23:59");
-  d = stepTimeDigit(d, 3, 1); // минута
-  assert.equal(formatTimeDigits(d), "23:00");
+test("у 24:00 стрелка вверх гаснет, вниз — работает", () => {
+  const d = parseTimeDigits("24:00");
+  assert.equal(canStepTimeDigit(d, 0, 1, undefined), false);
+  assert.equal(canStepTimeDigit(d, 3, 1, undefined), false);
+  assert.equal(canStepTimeDigit(d, 3, -1, undefined), true);
+});
+
+test("разбор и сборка 24:00", () => {
+  assert.equal(formatTimeDigits(parseTimeDigits("24:00")), "24:00");
+  assert.equal(parseTimeMinutes("24:00"), 1440);
+  assert.equal(parseTimeMinutes("23:59"), 1439);
+  assert.ok(Number.isNaN(parseTimeMinutes("25:00")));
+  assert.ok(Number.isNaN(parseTimeMinutes("12:75")));
 });

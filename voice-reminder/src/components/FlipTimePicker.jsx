@@ -6,22 +6,33 @@
 // стрелками под и над карточкой: не нужно задумываться, куда тянуть, и не
 // приходится прокручивать лишние значения, как на колесе.
 //
-// Ограничения встроены: час не выходит за 23, минуты за 59, «24:00»
-// получить нельзя.
+// Каждая стрелка двигает свой разряд: «десятки часов» — на 10 часов,
+// «десятки минут» — на 10 минут (жалоба владельца 03.12.2026, В-37).
+//
+// Время заперто в пределах показанного дня: сверху 24:00, снизу — «сейчас»
+// для сегодняшней карточки и полночь для будущей. Прошедшее время поставить
+// нельзя. Стрелка, которая уже стоит у предела, гаснет — так граница видна
+// сразу, а не выясняется после нажатия «Готово».
 
 import React, { useEffect, useRef, useState } from "react";
 import Icon from "./Icon.jsx";
 import { playUiSound } from "../lib/ui-sounds.js";
 import {
+  canStepTimeDigit,
+  digitsToMinutes,
+  formatTimeDigits,
   parseTimeDigits,
   stepTimeDigit,
-  formatTimeDigits,
 } from "../lib/flip-time.js";
 
-// Подписи для чтения с экрана. Раньше здесь стояли «десятки часов» и
-// «единицы часов», но обе стрелки теперь меняют час на единицу — подпись
-// врала бы о том, что произойдёт. Владелец просил простые названия.
-const NAMES = ["часы", "часы", "минуты", "минуты"];
+// Подписи для чтения с экрана: разряд называем точно, стрелка двигает
+// именно его.
+const NAMES = [
+  "десятки часов",
+  "единицы часов",
+  "десятки минут",
+  "единицы минут",
+];
 
 /**
  * Карточка одной цифры.
@@ -63,8 +74,11 @@ export default function FlipTimePicker({
   onCancel,
   soundEnabled = true,
   note,
+  min,
+  max,
 }) {
   const [digits, setDigits] = useState(() => parseTimeDigits(value));
+  const bounds = { min, max };
 
   // Синхронизация с внешним значением: карточку можно закрыть и открыть
   // снова, и тогда время берётся из сохранённого черновика.
@@ -73,7 +87,9 @@ export default function FlipTimePicker({
   }, [value]);
 
   function step(i, dir) {
-    const nd = stepTimeDigit(digits, i, dir);
+    const nd = stepTimeDigit(digits, i, dir, bounds);
+    // У предела цифры не меняются: не дёргаем карточку и не щёлкаем зря.
+    if (digitsToMinutes(nd) === digitsToMinutes(digits)) return;
     setDigits(nd);
     onChange(formatTimeDigits(nd));
     playUiSound("tick", { enabled: soundEnabled });
@@ -97,6 +113,7 @@ export default function FlipTimePicker({
                 type="button"
                 className="flip-step"
                 aria-label={NAMES[i] + " — увеличить"}
+                disabled={!canStepTimeDigit(digits, i, 1, bounds)}
                 onClick={() => step(i, 1)}
               >
                 <Icon name="chev-up" size={14} />
@@ -106,6 +123,7 @@ export default function FlipTimePicker({
                 type="button"
                 className="flip-step"
                 aria-label={NAMES[i] + " — уменьшить"}
+                disabled={!canStepTimeDigit(digits, i, -1, bounds)}
                 onClick={() => step(i, -1)}
               >
                 <Icon name="chev-down" size={14} />

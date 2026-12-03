@@ -2,11 +2,15 @@ import { eventCardStyle } from "./lib/event-colors.js";
 import {
   entryIsPast,
   entryTime,
+  instantOf,
   needsDaySplit,
   occurrenceId,
+  resolveNewTime,
   retimeOccurrence,
-  futureDateFor,
+  timeBoundsFor,
+  wallDateFor,
 } from "./domain/time-edit.js";
+import { END_OF_DAY, parseTimeMinutes } from "./lib/flip-time.js";
 import {
   editorPhrase,
   parseEditor,
@@ -835,6 +839,63 @@ export default function App() {
     }
   }
   /**
+   * Границы перекидного поля для карточки.
+   *
+   * Сверху всегда 24:00 — на большее время суток не бывает (требование
+   * владельца 03.12.2026). Снизу: у сегодняшней карточки — ближайшая будущая
+   * минута, у будущего дня — полночь: прошедшее время поставить нельзя.
+   *
+   * У повтора («каждый четверг») 24:00 поставить некуда — у правила нет
+   * одного дня, к которому его приписать. Для повтора поле заканчивается
+   * на 23:59.
+   */
+  function flipBounds(entry, rule) {
+    const b = timeBoundsFor(entry.date, Date.now(), rule);
+    const recurring =
+      rule && !["dates", "once"].includes(rule.schedule?.kind || "once");
+    return recurring ? { ...b, max: Math.min(b.max, END_OF_DAY - 1) } : b;
+  }
+  /**
+   * Проверяет новое время до записи.
+   *
+   * Прошедшее время раньше молча переносило напоминание на следующий день.
+   * Владелец этого не хочет: «ограничение на коррекцию времени только данной
+   * датой... прошедшее время поставить нельзя» (03.12.2026). Теперь вместо
+   * тихой подмены дня — понятное сообщение, а день остаётся прежним.
+   *
+   * @returns {boolean} можно ли сохранять
+   */
+  function timeIsAcceptable(entry, rule, time) {
+    if (!time || !/^\d{1,2}:\d{2}$/.test(time)) {
+      setMessage("Укажите время в формате чч:мм, например 19:30.");
+      return false;
+    }
+    // Единственное время с часом 24 — это «24:00», полночь следующего дня.
+    // Всё, что выше 23:59, кроме него, не существует.
+    if (!Number.isFinite(parseTimeMinutes(time))) {
+      setMessage("Такого времени не бывает: время — от 00:00 до 24:00.");
+      return false;
+    }
+    const recurring = !["dates", "once"].includes(rule?.schedule?.kind);
+    // У повтора время одно на все дни и дня у него нет: 24:00 приписать не к
+    // чему, поэтому граница повтора — 23:59. Прошедшее время у повтора тоже
+    // допустимо: сработает в следующий раз, в свой день.
+    if (recurring) {
+      if (time === "24:00") {
+        setMessage("Для повтора время — от 00:00 до 23:59.");
+        return false;
+      }
+      return true;
+    }
+    try {
+      resolveNewTime(entry, time, rule);
+      return true;
+    } catch (e) {
+      setMessage(e.message);
+      return false;
+    }
+  }
+  /**
    * Открывает правку времени по долгому нажатию.
    *
    * Спрашиваем, только когда выбор действительно есть:
@@ -897,15 +958,7 @@ export default function App() {
       return;
     }
     const time = timeEdits[entry.id];
-    if (!time || !/^\d{1,2}:\d{2}$/.test(time)) {
-      setMessage("Укажите время в формате чч:мм, например 19:30.");
-      return;
-    }
-    const [h, m] = time.split(":").map(Number);
-    if (h > 23 || m > 59) {
-      setMessage("Такого времени не бывает: часы 0–23, минуты 0–59.");
-      return;
-    }
+    if (!timeIsAcceptable(entry, rule, time)) return;
     // У повтора («каждый четверг») перенести только один день нельзя: в
     // правиле хранится одно время на все дни. Раньше такая правка молча
     // превращала повтор в одну дату — человек терял серию. Теперь у повтора
@@ -913,6 +966,12 @@ export default function App() {
     // везде», и старое время заменяется новым по всему списку.
     if (!["dates", "once"].includes(rule.schedule.kind)) {
       try {
+        // У повтора время одно на все дни, и дня у него нет: 24:00 приписать
+        // не к чему, поэтому поле у повтора заканчивается на 23:59.
+        if (time === "24:00") {
+          setMessage("Для повтора время — от 00:00 до 23:59.");
+          return;
+        }
         const shifted = applyTimeToRule(rule, entry, time);
         setState(await putReminder(shifted));
         setTimeEdits((v) => {
@@ -1000,15 +1059,7 @@ export default function App() {
       return;
     }
     const time = timeEdits[event.id];
-    if (!time || !/^\d{1,2}:\d{2}$/.test(time)) {
-      setMessage("Укажите время в формате чч:мм, например 19:30.");
-      return;
-    }
-    const [h, m] = time.split(":").map(Number);
-    if (h > 23 || m > 59) {
-      setMessage("Такого времени не бывает: часы 0–23, минуты 0–59.");
-      return;
-    }
+    if (!timeIsAcceptable(event, rule, time)) return;
     try {
       // Время показанной карточки берём из самого момента срабатывания:
       // у правила с несколькими временами строка расписания может не
@@ -1017,13 +1068,10 @@ export default function App() {
       // после переноса появлялась вторая карточка.
       const oldTime = entryTime(event);
       const times = [...new Set(rule.schedule.times || [])];
-      const nextTimes = [
-        ...new Set(times.map((t) => (t === oldTime ? time : t))),
-      ].sort();
-      // «Все даты» тоже не должны оставлять правило без будущего: если на
-      // прежних днях новое время уже прошло, дни переезжают на ближайшие, где
-      // оно ещё впереди. Раньше такая правка тихо теряла напоминание: у
-      // правила не оставалось ни одного будущего срабатывания.
+      // Каждый день проверяется отдельно: там, где новое время уже прошло,
+      // правка отклоняется с сообщением, а не переносит день на соседний
+      // (требование владельца 03.12.2026 — «ограничение на коррекцию времени
+      // только данной датой»).
       //
       // День карточки берём, если списка дат у правила нет: так выглядит
       // разовое напоминание. Без этой подстановки список получился бы пустым
@@ -1031,26 +1079,65 @@ export default function App() {
       const days = rule.schedule.dates?.length
         ? rule.schedule.dates
         : [event.date];
-      const movedDates = days.map((d) => futureDateFor(d, time, rule));
+      const recurring = !["dates", "once"].includes(rule.schedule.kind);
+      if (recurring) {
+        // У повтора время одно на все дни, и день не приписан: 24:00 в таком
+        // правиле хранить негде. Проверяем только саму запись времени.
+        if (!/^\d{1,2}:\d{2}$/.test(time) || time === "24:00") {
+          setMessage("Для повтора время — от 00:00 до 23:59.");
+          return;
+        }
+      } else {
+        // Каждый день проверяется отдельно, по его же «сейчас»: прошедшее
+        // время отклоняется, а не переносит день на соседний.
+        //
+        // Дни, которые уже целиком прошли, не проверяем: у серии они могли
+        // остаться в списке с прошлых недель, и из-за них нельзя было бы
+        // поправить время будущих дней. Прошедшая карточка правится не здесь
+        // (entryIsPast закрывает её раньше).
+        const today = localDate();
+        for (const d of days) {
+          if (d < today) continue;
+          try {
+            resolveNewTime(
+              { date: d, at: instantOf(d, entryTime(event), rule) },
+              time,
+              rule,
+            );
+          } catch (e) {
+            setMessage(`День ${dateLabel(d)}: ${e.message}`);
+            return;
+          }
+        }
+      }
+      // 24:00 — это полночь следующего дня: в расписании такого времени нет.
+      const storedTime = time === "24:00" ? "00:00" : time;
+      const nextStored = [
+        ...new Set(times.map((t) => (t === oldTime ? storedTime : t))),
+      ].sort();
+      const movedDates = days.map((d) => wallDateFor(d, time));
       // Повтор остаётся повтором: раньше здесь безусловно ставился kind
       // "dates", и «каждый четверг» после смены времени превращался в одну
       // дату. Для правила на несколько дат это по-прежнему нужно: без kind
       // "dates" список дат не удержать.
-      const recurring = !["dates", "once"].includes(rule.schedule.kind);
       const shifted = recurring
         ? {
             ...rule,
-            schedule: { ...rule.schedule, times: nextTimes, excludedInstants: [] },
+            schedule: {
+              ...rule.schedule,
+              times: nextStored,
+              excludedInstants: [],
+            },
           }
         : {
             ...rule,
             schedule: {
               ...rule.schedule,
               kind: "dates",
-              // Дни переносим на ближайшие, где новое время ещё впереди:
-              // иначе у правила не осталось бы будущих срабатываний и
-              // напоминание пропало бы из списка.
-              dates: [...new Set(movedDates)].sort(),              times: nextTimes,
+              // День меняется только при 24:00 — это полночь следующего дня.
+              // Прошедшее время сюда не доходит: оно отклонено выше.
+              dates: [...new Set(movedDates)].sort(),
+              times: nextStored,
               // Отметки о пропуске относились к старому времени: после
               // переноса они бы указывали на момент, которого больше нет.
               excludedInstants: [],
@@ -1898,10 +1985,11 @@ export default function App() {
                         <FlipTimePicker
                           value={timeEdits[e.id] || e.time}
                           soundEnabled={settings.uiSounds !== false}
+                          {...flipBounds(e, rule)}
                           note={
                             rule && !["dates", "once"].includes(rule.schedule.kind)
-                              ? "Новое время применится ко всему повтору: день недели останется прежним."
-                              : `День: ${dateLabel(e.date)}. Если новое время сегодня уже прошло, напоминание встанет на ближайший день, когда оно ещё впереди.`
+                              ? "Время применится ко всему повтору, день недели останется прежним. Поставить время до 23:59 — 24:00 у повтора не бывает."
+                              : `День: ${dateLabel(e.date)}. Время — только этого дня, от «сейчас» до 24:00. Прошедшее поставить нельзя.`
                           }
                           onChange={(v) =>
                             setTimeEdits((prev) => ({ ...prev, [e.id]: v }))
@@ -1917,7 +2005,8 @@ export default function App() {
                         <FlipTimePicker
                           value={timeEdits[e.id] || e.time}
                           soundEnabled={settings.uiSounds !== false}
-                          note="Новое время применится ко всем датам этого напоминания. Дни, где оно уже прошло, переедут на ближайший день с этим временем впереди."
+                          {...flipBounds(e, rule)}
+                          note="Время применится ко всем датам этого напоминания. День не меняется; 24:00 — это полночь следующего дня. Если на какой-то из дат время уже прошло, правка не сохранится."
                           onChange={(v) =>
                             setTimeEdits((prev) => ({ ...prev, [e.id]: v }))
                           }

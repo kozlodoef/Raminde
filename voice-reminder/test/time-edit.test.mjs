@@ -15,12 +15,15 @@ import { nextOccurrences, localDate } from "../src/domain/calendar.js";
 import {
   entryIsPast,
   entryTime,
-  futureDateFor,
   instantOf,
   minuteOf,
   needsDaySplit,
+  normalizeWall,
   occurrenceId,
+  resolveNewTime,
   retimeOccurrence,
+  timeBoundsFor,
+  wallDateFor,
 } from "../src/domain/time-edit.js";
 import { occurrenceScope } from "../src/domain/schedule-dates.js";
 
@@ -222,20 +225,33 @@ test("будущее срабатывание прошедшим не счита
 
 // --- 4. Правка времени не теряет напоминание ---
 
-test("новое время сегодня уже прошло — день переезжает на завтра", () => {
-  // Разовое на 12:00, правим на 11:00, а сейчас 12:30: сегодня 11:00 уже
-  // прошло. Раньше правило оставалось без будущих дат и карточка исчезала.
+// --- 4. Правка времени остаётся в пределах этого дня ---
+//
+// Требование владельца (03.12.2026): «Нужно сделать ограничение на коррекцию
+// времени только данной датой и максимальное время можно поставить 24:00.
+// прошедшее время поставить нельзя». Раньше прошедшее время молча переносило
+// напоминание на ближайший день — от этого теперь отказываемся.
+
+test("прошедшее время сегодня поставить нельзя", () => {
   const rule = onceRule("2026-12-01T08:00:00.000Z"); // 12:00 по Дубаю
   const entry = entryOf(rule, "2026-12-01", "12:00");
   const now = new Date("2026-12-01T12:30:00+04:00").getTime();
 
-  const shifted = retimeOccurrence(rule, entry, "11:00", now);
-
-  assert.equal(localDate(new Date(shifted.schedule.at), TZ), "2026-12-02");
-  assert.deepEqual(timesOf(shifted.schedule), ["2026-12-02 07:00"]);
+  assert.throws(() => retimeOccurrence(rule, entry, "11:00", now), /уже прошло/);
+  assert.throws(() => resolveNewTime(entry, "11:00", rule, now), /уже прошло/);
 });
 
-test("новое время ещё впереди — день остаётся прежним", () => {
+test("текст отказа говорит, что напоминание остаётся этим днём", () => {
+  const rule = onceRule("2026-12-01T08:00:00.000Z");
+  const entry = entryOf(rule, "2026-12-01", "12:00");
+  const now = new Date("2026-12-01T12:30:00+04:00").getTime();
+  assert.throws(
+    () => resolveNewTime(entry, "11:00", rule, now),
+    /этим же днём/,
+  );
+});
+
+test("будущее время в тот же день принимается, день не меняется", () => {
   const rule = onceRule("2026-12-01T08:00:00.000Z"); // 12:00
   const entry = entryOf(rule, "2026-12-01", "12:00");
   const now = new Date("2026-12-01T10:00:00+04:00").getTime();
@@ -243,6 +259,56 @@ test("новое время ещё впереди — день остаётся 
   const shifted = retimeOccurrence(rule, entry, "11:00", now);
 
   assert.equal(localDate(new Date(shifted.schedule.at), TZ), "2026-12-01");
+});
+
+test("будущий день принимает любое время суток", () => {
+  const rule = datedRule(["2026-12-05"], ["09:00"]);
+  const entry = entryOf(rule, "2026-12-05", "09:00");
+  const now = new Date("2026-12-01T10:00:00+04:00").getTime();
+
+  const shifted = retimeOccurrence(rule, entry, "08:00", now);
+
+  assert.deepEqual(shifted.schedule.dates, ["2026-12-05"]);
+});
+
+test("24:00 — это полночь следующего дня", () => {
+  // Будильник телефона понимает только 00:00, поэтому 24:00 хранится как
+  // полночь следующего дня (решение владельца 03.12.2026).
+  const rule = datedRule(["2026-12-05"], ["09:00"]);
+  const entry = entryOf(rule, "2026-12-05", "09:00");
+  const now = new Date("2026-12-01T10:00:00+04:00").getTime();
+
+  const shifted = retimeOccurrence(rule, entry, "24:00", now);
+
+  assert.deepEqual(shifted.schedule.dates, ["2026-12-06"]);
+  assert.deepEqual(shifted.schedule.times, ["00:00"]);
+});
+
+test("24:00 у разового напоминания переезжает на полночь следующего дня", () => {
+  const rule = onceRule("2026-12-05T05:00:00.000Z"); // 09:00
+  const entry = entryOf(rule, "2026-12-05", "09:00");
+  const now = new Date("2026-12-01T10:00:00+04:00").getTime();
+
+  const shifted = retimeOccurrence(rule, entry, "24:00", now);
+
+  assert.equal(localDate(new Date(shifted.schedule.at), TZ), "2026-12-06");
+  assert.equal(
+    new Date(shifted.schedule.at).toISOString().slice(11, 16),
+    "20:00", // 00:00 по Дубаю
+  );
+});
+
+test("24:00 не выдумывает лишних дней", () => {
+  assert.deepEqual(normalizeWall("2026-12-05", "24:00"), {
+    date: "2026-12-06",
+    time: "00:00",
+  });
+  assert.deepEqual(normalizeWall("2026-12-05", "23:59"), {
+    date: "2026-12-05",
+    time: "23:59",
+  });
+  assert.equal(wallDateFor("2026-12-05", "24:00"), "2026-12-06");
+  assert.equal(wallDateFor("2026-12-05", "10:00"), "2026-12-05");
 });
 
 test("сохранение тем же временем не теряет напоминание", () => {
@@ -258,48 +324,25 @@ test("сохранение тем же временем не теряет нап
   assert.equal(shifted.schedule.kind, "once");
 });
 
-test("«все даты»: прошедший день переезжает, будущий остаётся", () => {  // Правило на 2 и 5 декабря, время одно. Меняем на время, которое 2-го уже
-  // прошло, а 5-го ещё впереди: 2-е переезжает на ближайший день, 5-е стоит.
-  const rule = datedRule(["2026-12-02", "2026-12-05"], ["09:00"]);
-  const now = new Date("2026-12-02T10:00:00+04:00").getTime();
+// --- 5. Границы поля времени ---
 
-  // Так делает applyTimeEverywhere в App.jsx: каждый день пересчитывается.
-  const moved = rule.schedule.dates.map((d) =>
-    futureDateFor(d, "08:00", rule, now),
-  );
-
-  assert.deepEqual(moved, ["2026-12-03", "2026-12-05"]);
-  assert.equal(futureDateFor("2026-12-05", "08:00", rule, now), "2026-12-05");
+test("у сегодняшней карточки нижняя граница — ближайшая будущая минута", () => {
+  const now = new Date("2026-12-01T12:30:45+04:00").getTime();
+  const b = timeBoundsFor("2026-12-01", now);
+  assert.equal(b.min, 12 * 60 + 31);
+  assert.equal(b.max, 24 * 60);
 });
 
-test("день переехал и был единственным — прежний день не остаётся пустым", () => {
-  // Правило на одну дату с одним временем: после переноса на завтра прежний
-  // день в списке держать не нужно, иначе он остался бы пустым.
-  const rule = datedRule(["2026-12-02"], ["09:00"]);
-  const entry = entryOf(rule, "2026-12-02", "09:00");
-  const now = new Date("2026-12-02T10:00:00+04:00").getTime();
-
-  const shifted = retimeOccurrence(rule, entry, "08:00", now);
-
-  assert.deepEqual(shifted.schedule.dates, ["2026-12-03"]);
-  assert.deepEqual(shifted.schedule.times, ["08:00"]);
+test("у будущего дня разрешены все сутки, сверху 24:00", () => {
+  const now = new Date("2026-12-01T12:30:00+04:00").getTime();
+  const b = timeBoundsFor("2026-12-05", now);
+  assert.equal(b.min, 0);
+  assert.equal(b.max, 24 * 60);
 });
 
-test("день переехал, но был не единственным временем дня — день сохраняется", () => {
-  // «9:00 и 12:00» одного дня — два события. Перенос 09:00 не должен уносить
-  // из этого дня 12:00.
-  const rule = datedRule(["2026-12-02"], ["09:00", "12:00"]);
-  const entry = entryOf(rule, "2026-12-02", "09:00");
-  const now = new Date("2026-12-02T10:00:00+04:00").getTime();
-
-  const shifted = retimeOccurrence(rule, entry, "08:00", now);
-
-  assert.deepEqual(shifted.schedule.dates, ["2026-12-02", "2026-12-03"]);
-  assert.deepEqual(shifted.schedule.times, ["08:00", "12:00"]);
-  // На прежнем дне новое время исключено: там оно уже прошло.
-  assert.ok(
-    shifted.schedule.excludedInstants.includes(
-      new Date("2026-12-02T08:00:00+04:00").getTime(),
-    ),
-  );
+test("день карточки берётся в её же часовом поясе", () => {
+  // 22:30 по Дубаю — это ещё 1 декабря по Дубаю, хотя в UTC уже 18:30.
+  const now = new Date("2026-12-01T22:30:00+04:00").getTime();
+  const b = timeBoundsFor("2026-12-01", now, { schedule: base });
+  assert.equal(b.min, 22 * 60 + 31);
 });

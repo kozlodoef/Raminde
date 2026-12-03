@@ -21,11 +21,14 @@
 // срабатывания быть не должно: иначе исключение снова не совпадёт.
 
 import {
-  nextDateForTimes,
+  dateEpoch,
+  localDate,
+  parts,
   shortTime,
   zone,
   zonedTime,
 } from "./calendar.js";
+import { END_OF_DAY, parseTimeMinutes } from "../lib/flip-time.js";
 
 /** Момент срабатывания, округлённый вниз до минуты. */
 export function minuteOf(t) {
@@ -56,14 +59,81 @@ function tzOf(rule) {
 }
 
 /**
+ * Следующий календарный день. Считаем по UTC-полуночи: перевод часов не
+ * может «съесть» день.
+ */
+export function dayAfter(date) {
+  const d = dateEpoch(date);
+  return Number.isFinite(d)
+    ? localDate(new Date(d + 86400000), "UTC")
+    : date;
+}
+
+/**
+ * День и время, в которые превратится показанное поле.
+ *
+ * «24:00» хранить в расписании нельзя: будильник телефона понимает только
+ * 00:00. Поэтому 24:00 — это полночь СЛЕДУЮЩЕГО дня (решение владельца
+ * 03.12.2026). Для всех остальных значений день не меняется.
+ */
+export function normalizeWall(date, time) {
+  const total = parseTimeMinutes(time);
+  if (!Number.isFinite(total)) return null;
+  return total >= END_OF_DAY
+    ? { date: dayAfter(date), time: "00:00" }
+    : { date, time };
+}
+
+/**
  * Момент «эта дата в это время» — всегда целая минута.
  *
  * Нужен, чтобы исключить старое срабатывание именно тем числом, которое
  * потом увидит показ событий.
  */
 export function instantOf(date, time, rule) {
-  if (!date || !/^\d{1,2}:\d{2}$/.test(time || "")) return NaN;
-  return zonedTime(date, time, tzOf(rule) || zone());
+  const wall = normalizeWall(date, time);
+  if (!wall) return NaN;
+  return zonedTime(wall.date, wall.time, tzOf(rule) || zone());
+}
+
+/**
+ * Границы поля времени для карточки этого дня.
+ *
+ * Требование владельца (02.12.2026): «прошедшее время поставить нельзя».
+ * Для сегодняшней карточки нижняя граница — ближайшая будущая минута, для
+ * будущего дня — полночь. Верхняя граница всегда 24:00 (требование
+ * 03.12.2026: «максимальное время можно поставить 24:00»).
+ *
+ * @returns {{min: number, max: number}} минуты от полуночи
+ */
+export function timeBoundsFor(date, now = Date.now(), rule) {
+  const tz = tzOf(rule) || zone();
+  const today = localDate(new Date(now), tz);
+  if (date !== today) return { min: 0, max: END_OF_DAY };
+  const p = parts(new Date(now), tz);
+  // Текущая минута уже прошедшая: самое раннее допустимое время — следующая.
+  return { min: Math.min(END_OF_DAY, p.h * 60 + p.min + 1), max: END_OF_DAY };
+}
+
+/**
+ * Проверяет новое время и говорит, чем оно станет на самом деле.
+ *
+ * Прошедшее время запрещено — не подменой дня, а понятным отказом.
+ * Требование владельца (03.12.2026): «ограничение на коррекцию времени
+ * только данной датой... прошедшее время поставить нельзя».
+ *
+ * @throws {Error} если время не разбирается или уже прошло
+ */
+export function resolveNewTime(entry, time, rule, now = Date.now()) {
+  if (!Number.isFinite(parseTimeMinutes(time)))
+    throw new Error("Такого времени не бывает: часы 0–23, минуты 0–59.");
+  const wall = normalizeWall(entry.date, time);
+  const at = instantOf(entry.date, time, rule);
+  if (Number.isFinite(at) && at <= now)
+    throw new Error(
+      "Это время на этом дне уже прошло. Поставьте время позже — напоминание остаётся этим же днём.",
+    );
+  return { ...wall, at };
 }
 
 /**
@@ -110,26 +180,22 @@ export function entryIsPast(entry, now = Date.now()) {
 }
 
 /**
- * День, на который встанет новое время: этот же, а если оно уже прошло —
- * ближайший, когда оно ещё впереди.
+ * День, на который встанет показанное время.
  *
- * ДЕФЕКТ, найденный на телефоне 02.12.2026: «при изменении времени
- * напоминание пропадает после сохранения». Причина: время менялось на этой
- * же дате, и если новое время на сегодня уже прошло, у правила не оставалось
- * ни одного будущего срабатывания — карточка исчезала из списка. Для разового
- * напоминания это была единственная дата. Теперь день пересчитывается так же,
- * как при вводе новой фразы без даты (nextDateForTimes): время переносится на
- * ближайший день, когда оно ещё впереди.
+ * Правка времени больше НЕ переезжает на другой день просто потому, что
+ * время сегодня уже прошло: прошедшее время просто запрещено поставить
+ * (жалоба владельца 03.12.2026: «ограничение на коррекцию времени только
+ * данной датой... прошедшее время поставить нельзя»). День меняется ровно
+ * в одном случае — при 24:00, то есть в полночь следующего дня.
  *
- * @param {string} date — день показанной карточки «ГГГГ-ММ-ДД»
- * @param {string} time — новое время «ЧЧ:ММ»
- * @param {object} rule — правило, из которого берётся часовой пояс
- * @param {number} now — текущий момент, мс
+ * Прежнее поведение (день уезжал на ближайший, где время ещё впереди) было
+ * введено 02.12.2026 против другого дефекта — «напоминание пропадает после
+ * сохранения»: в 23 часа любое новое время уже в прошлом, и карточка
+ * исчезала. Теперь такой ввод отклоняется до записи, и терять нечего.
  */
-export function futureDateFor(date, time, rule, now = Date.now()) {
-  const at = instantOf(date, time, rule);
-  if (!Number.isFinite(at) || at > now) return date;
-  return nextDateForTimes(new Date(now), [time], tzOf(rule) || zone());
+export function wallDateFor(date, time) {
+  const wall = normalizeWall(date, time);
+  return wall ? wall.date : date;
 }
 
 /**
@@ -139,10 +205,15 @@ export function futureDateFor(date, time, rule, now = Date.now()) {
  * одно время на все дни. Поэтому такой случай здесь не обрабатывается —
  * вызывающий код меняет время всего правила.
  *
+ * Прошедшее время не принимается: см. resolveNewTime.
+ *
  * @returns {object} копия правила с новым временем
  */
 export function retimeOccurrence(rule, entry, time, now = Date.now()) {
-  const date = futureDateFor(entry.date, time, rule, now),
+  const wall = resolveNewTime(entry, time, rule, now),
+    date = wall.date,
+    // Единица хранения — «ЧЧ:ММ»: 24:00 превращается в 00:00 следующего дня.
+    stored = wall.time,
     oldTime = entryTime(entry),
     // Момент, который мы создаём. В исключения он попасть НЕ должен.
     //
@@ -152,7 +223,7 @@ export function retimeOccurrence(rule, entry, time, now = Date.now()) {
     // не меняли, — правило исключало само себя и показ событий не отдавал ни
     // одной карточки. Раньше это лечили тем, что правка прошедших была
     // запрещена, но само сохранение тем же временем оставалось ловушкой.
-    fresh = instantOf(date, time, rule),
+    fresh = wall.at,
     // Исключаем и отброшенный до минуты момент из карточки, и старое время
     // на его день. Оба числа целые до минуты — так исключение совпадёт с тем,
     // что показывает список событий.
@@ -194,7 +265,7 @@ export function retimeOccurrence(rule, entry, time, now = Date.now()) {
     );
 
   const times = [...new Set(rule.schedule.times || [])],
-    nextTimes = [...new Set([...times.filter((t) => t !== oldTime), time])].sort(),
+    nextTimes = [...new Set([...times.filter((t) => t !== oldTime), stored])].sort(),
     moved = date !== entry.date,
     // Остались ли на прежнем дне другие времена. Если да — день сохраняем:
     // в правиле времени хранятся одним списком на все дни, и эти срабатывания
@@ -216,12 +287,12 @@ export function retimeOccurrence(rule, entry, time, now = Date.now()) {
               ...(moved ? [date] : []),
             ]),
           ].sort(),
-    // Если день переехал, на прежнем дне не должно остаться карточки на новом
-    // времени (оно там уже прошло), а на новом — карточек на других временах
-    // этого правила: они принадлежат прежнему дню.
+    // Если день переехал (единственный случай — 24:00), на прежнем дне не
+    // должно остаться карточки на новом времени, а на новом — карточек на
+    // других временах этого правила: они принадлежат прежнему дню.
     ghosts = moved
       ? [
-          instantOf(entry.date, time, rule),
+          instantOf(entry.date, stored, rule),
           ...leftBehind.map((t) => instantOf(date, t, rule)),
         ].filter((t) => Number.isFinite(t) && t !== fresh)
       : [];
