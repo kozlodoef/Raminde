@@ -97,6 +97,12 @@ import {
 import { playUiSound } from "./lib/ui-sounds.js";
 import { motionMs, applyMotionSetting } from "./lib/motion.js";
 import {
+  loadModelMs,
+  sanitizeLoadMs,
+  formatLoadSeconds,
+  PROGRESS_DELAY_MS,
+} from "./lib/model-status.js";
+import {
   parseNumericInput,
   numericFieldValue,
   dropDraft,
@@ -194,6 +200,16 @@ export default function App() {
     // проходит — и React возвращает в поле прежнее число. Стереть «5»
     // было невозможно.
     [numDrafts, setNumDrafts] = useState({});
+  // Загрузка модели распознавания: идёт ли она прямо сейчас и сколько заняла.
+  //
+  // Полоска под полем отвечает на «идёт», строка в настройках — на «сколько»
+  // (владелец тестирует разные телефоны и сравнивает их между собой).
+  //
+  // Точный процент показать нельзя: движок не сообщает, сколько уже прочитано
+  // из ~70 МБ. Поэтому полоска бегущая, без цифры.
+  const [modelLoading, setModelLoading] = useState(false);
+  const [modelMs, setModelMs] = useState(null);
+  const [showModelBar, setShowModelBar] = useState(false);
   // Текст, который остаётся видимым в поле после успешного сохранения.
   //
   // Требование владельца (29.11.2026): «текст напоминания в поле ввода
@@ -276,16 +292,56 @@ export default function App() {
     // по-прежнему стартует при запуске, чтобы к первому нажатию она уже была
     // готова. Микрофон прогрев не открывает и разрешение не спрашивает.
     //
-    // Подписка на «модель готова» больше не нужна: она нужна была только для
-    // строки «Слушаю. Расшифровка появится через несколько секунд», а строку
-    // владелец убрал 29.11.2026 — информацию несут поле, дата и время в нём.
+    // Строки «Слушаю. Расшифровка появится через несколько секунд» нет:
+    // владелец убрал её 29.11.2026. Но пока модель не готова, человеку нужен
+    // признак, что приложение работает, — иначе запись выглядит зависшей.
+    // Этот признак — тонкая полоска под полем (только полоска, без секунд:
+    // цифра живёт в настройках, раздел «Проверка телефона»).
     if (!isNative()) return;
+    // Отписку держим снаружи: асинхронная функция не может вернуть уборку
+    // эффекту, а подписка осталась бы висеть после размонтирования.
+    let stop = null;
+    let alive = true;
     (async () => {
-      const { isVoskSupported } = await import("./lib/vosk.js");
-      if (!isVoskSupported()) return;
-      warmUpRecognition().catch(() => {});
+      const { isVoskSupported, onModelReady, voskModelState } =
+        await import("./lib/vosk.js");
+      if (!isVoskSupported() || !alive) return;
+      setModelMs(sanitizeLoadMs(loadModelMs()));
+      // Модель могла подняться ещё до этого запуска: prepare() отвечает «уже
+      // готово», и повторного события не будет. Без этой проверки полоска
+      // осталась бы на экране навсегда — обещание «грузится» без загрузки.
+      if (voskModelState() === "ready") return;
+      setModelLoading(true);
+      const off = onModelReady((event) => {
+        setModelMs(sanitizeLoadMs(event?.loadMs) ?? loadModelMs());
+        setModelLoading(false);
+      });
+      if (alive) stop = off;
+      else off?.();
+      // Ошибка прогрева человеку не показывается: настоящая причина сбоя
+      // проявится при нажатии «Начать». Здесь важно другое — убрать полоску
+      // в любом случае, иначе «грузится» останется на экране навсегда.
+      warmUpRecognition().catch(() => {}).finally(() => {
+        if (alive) setModelLoading(false);
+      });
     })();
+    return () => {
+      alive = false;
+      stop?.();
+    };
   }, []);
+  useEffect(() => {
+    // Полоска загрузки появляется не сразу, а через PROGRESS_DELAY_MS.
+    //
+    // На быстром телефоне модель поднимается быстрее, чем человек успевает
+    // заметить, и мигающая полоска раздражала бы сильнее, чем её отсутствие.
+    if (!modelLoading) {
+      setShowModelBar(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowModelBar(true), PROGRESS_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [modelLoading]);
   useEffect(() => {
     if (!message) return;
     // Сообщение об ошибке живёт 3 секунды, а не 8.
@@ -1654,6 +1710,16 @@ export default function App() {
       </main>
     );
   const settings = state.settings;
+  // Что написать в настройках про загрузку распознавания.
+  //
+  // Три случая: идёт прямо сейчас, измерено в этой сессии, измерено раньше и
+  // сохранено. Отдельная ветка для «ещё не измерено» — иначе в строке стоял
+  // бы прочерк без объяснения, и это выглядело бы как поломка.
+  const modelStatusText = modelLoading
+    ? "готовится"
+    : formatLoadSeconds(modelMs ?? loadModelMs()) !== "—"
+      ? `готово за ${formatLoadSeconds(modelMs ?? loadModelMs())}`
+      : "время загрузки ещё не измерено";
   const voiceActive = voice !== "idle";
   const composing = creating || voiceActive;
   // Микрофон уже открыт, но распознавание ещё не может работать: модель
@@ -1770,6 +1836,20 @@ export default function App() {
                 }}
                 onBlur={() => setEditorFocused(false)}
               />
+              {/* Полоска загрузки модели: только признак «идёт», без цифры.
+                  Секунды намеренно не показываем — владелец просил не
+                  засорять главный экран; цифра живёт в настройках, в разделе
+                  «Проверка телефона». Полоска не занимает места: она лежит
+                  поверх нижней кромки поля и исчезает вместе с загрузкой. */}
+              {showModelBar && (
+                <span
+                  className="model-load-bar"
+                  role="progressbar"
+                  aria-label="Загрузка модели распознавания речи"
+                >
+                  <span className="model-load-bar-fill" />
+                </span>
+              )}
             </section>
             {/* Строка «Понял: …» и пояснение «Слушаю…» убраны по требованию
                 владельца (29.11.2026): «Вся информация содержится в поле ввода
@@ -2433,6 +2513,14 @@ export default function App() {
               >
                 Послушать голос
               </button>
+              {/* Время загрузки модели. Нужно владельцу: он проверяет
+                  приложение на разных телефонах и хочет сравнивать их между
+                  собой. Измеряет нативная часть, здесь только показываем.
+                  Точный процент загрузки показать нельзя — движок не
+                  сообщает, сколько уже прочитано из ~70 МБ. */}
+              {isNative() && (
+                <p className="hint">Распознавание речи: {modelStatusText}.</p>
+              )}
               {state.errors?.message && (
                 <p className="error">{state.errors.message}</p>
               )}

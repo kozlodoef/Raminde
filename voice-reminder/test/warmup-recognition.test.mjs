@@ -73,18 +73,21 @@ test("прогрев не запускается в браузере", () => {
     "прогрев не отсекает браузер",
   );
   // В эффекте запуска обязательна проверка нативной среды и вызов прогрева.
-  // Между ними теперь стоит подписка на готовность модели, поэтому проверяем
-  // оба условия внутри одного эффекта, а не соседние строки.
+  // Ищем границы эффекта, а не окно фиксированной длины: раньше здесь стояли
+  // 2000 символов, и любое новое пояснение в коде ломало проверку — при том
+  // что сам код оставался верным. Считаем эффект от ближайшего useEffect( до
+  // закрывающей "}, []);" после вызова.
   const at = app.indexOf("warmUpRecognition()");
   assert.ok(at > 0, "вызов прогрева не найден");
-  const effect = app.slice(Math.max(0, at - 2000), at);
-  const guard = effect.lastIndexOf("if (!isNative()) return;");
-  assert.ok(guard > 0, "App.jsx не проверяет нативную среду перед прогревом");
-  // Проверка должна стоять в том же эффекте — после последнего }, []); до него.
-  const effectStart = effect.lastIndexOf("useEffect(");
-  assert.ok(
-    guard > effectStart && effectStart > 0,
-    "проверка нативной среды стоит вне эффекта прогрева",
+  const effectStart = app.lastIndexOf("useEffect(", at);
+  const effectEnd = app.indexOf("}, []);", at);
+  assert.ok(effectStart > 0, "вызов прогрева стоит вне useEffect");
+  assert.ok(effectEnd > at, "не найден конец эффекта прогрева");
+  const effect = app.slice(effectStart, effectEnd);
+  assert.match(
+    effect,
+    /if \(!isNative\(\)\) return;/,
+    "App.jsx не проверяет нативную среду перед прогревом",
   );
 });
 

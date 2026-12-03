@@ -6,6 +6,7 @@
 // Контракт совпадает с startRecognition() из speech.js:
 //   { promise, stop, abort }
 import { registerPlugin } from "@capacitor/core";
+import { recordModelLoad } from "./model-status.js";
 
 const VoskRecognition = registerPlugin("VoskRecognition");
 
@@ -19,8 +20,18 @@ let prepared = null;
  */
 let modelState = "idle";
 
+// Последнее измеренное время загрузки модели (мс). Нужно для настроек: там
+// владелец сравнивает телефоны между собой. Значение приходит от нативной
+// части уже готовым — она замеряет его сама.
+let lastLoadMs = null;
+
 export function voskModelState() {
   return modelState;
+}
+
+/** Сколько заняла загрузка модели в этой сессии (мс) или null. */
+export function voskLoadMs() {
+  return lastLoadMs;
 }
 
 /** Готовит модель в фоне. Первый запуск читает её из APK (~70 МБ). */
@@ -47,6 +58,7 @@ export function prepareVosk() {
 export function resetVosk() {
   prepared = null;
   modelState = "idle";
+  lastLoadMs = null;
 }
 
 /**
@@ -63,6 +75,10 @@ export function onModelReady(callback) {
   let cancelled = false;
   VoskRecognition.addListener("modelReady", (event) => {
     modelState = "ready";
+    // Нативная часть присылает время загрузки — запоминаем, чтобы показать
+    // его в настройках. Поле может отсутствовать (старая сборка APK).
+    const ms = recordModelLoad(event?.loadMs);
+    if (ms !== null) lastLoadMs = ms;
     callback?.(event || {});
   })
     .then((h) => {
@@ -174,6 +190,11 @@ export async function startVosk({ onInterim, onEnd, onError, onStart } = {}) {
       stopping = true;
       try {
         const stopped = await VoskRecognition.stop();
+        // Модель могла построиться уже во время записи: stop присылает
+        // накопленное время загрузки. Так измерение не потеряется, даже если
+        // событие «модель готова» пришло раньше, чем веб-часть его поймала.
+        const ms = recordModelLoad(stopped?.modelLoadMs);
+        if (ms !== null) lastLoadMs = ms;
         settle(stopped?.text || "");
       } catch (error) {
         onError?.(error.message);
