@@ -86,6 +86,7 @@ import ScopeModal from "./components/ScopeModal.jsx";
 import TextModal from "./components/TextModal.jsx";
 import FlipTimePicker from "./components/FlipTimePicker.jsx";
 import AccessModal from "./components/AccessModal.jsx";
+import AgendaSlot from "./components/AgendaSlot.jsx";
 import PrivacyModal from "./components/PrivacyModal.jsx";
 import ConfirmTimeModal from "./components/ConfirmTimeModal.jsx";
 import {
@@ -1797,13 +1798,20 @@ export default function App() {
               <span className="record-symbol" aria-hidden="true">
                 {busy ? "..." : composing ? "✓" : "●"}
               </span>
-              {busy
-                ? "Сохраняю..."
-                : startingVoice
-                  ? "Открываю микрофон..."
-                  : composing
-                    ? "Готово"
-                    : "Начать"}
+              {/* Кольцо-«эхо» вокруг кнопки: видно, что микрофон слушает.
+                  Только когда идёт запись — в покое его нет. */}
+              {composing && !busy && (
+                <span className="record-pulse" aria-hidden="true" />
+              )}
+              <span className="record-label">
+                {busy
+                  ? "Сохраняю..."
+                  : startingVoice
+                    ? "Открываю микрофон..."
+                    : composing
+                      ? "Готово"
+                      : "Начать"}
+              </span>
             </button>
             <Calendar
               month={month}
@@ -1907,13 +1915,14 @@ export default function App() {
                     (r) => r.id === e.reminderId,
                   );
                   const past = e.at < Date.now();
+                  const leaving = removing.includes(e.id);
                   return (
+                    <AgendaSlot key={e.id} leaving={leaving}>
                     <article
-                      key={e.id}
                       className={
                         "agenda-card" +
                         (past ? " past" : "") +
-                        (removing.includes(e.id) ? " is-leaving" : "")
+                        (leaving ? " is-leaving" : "")
                       }
                       style={eventCardStyle(e.color)}
                       // Удержание — на ВСЕЙ карточке: время, текст, пустое
@@ -2112,6 +2121,7 @@ export default function App() {
                         />
                       )}
                     </article>
+                    </AgendaSlot>
                   );
                 })}
               </div>
