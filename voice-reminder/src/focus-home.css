@@ -128,6 +128,26 @@
 .focus-header .brand-wordmark span {
   color: inherit;
 }
+/* Метка «Демоверсия» рядом с названием.
+   Стоит в потоке сразу после надписи «Напомни...», поэтому одна и та же
+   вёрстка удерживает название и метку в одной строке и на телефоне, и на
+   планшете, где .focus-header растягивается на обе колонки. */
+.demo-badge {
+  align-self: center;
+  /* Стоит вплотную к названию, а не по центру шапки: шапка разложена
+     через space-between, и без этого поля метка уезжала в середину. */
+  margin-right: auto;
+  margin-left: 10px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .03em;
+  color: var(--muted);
+  background: var(--surface);
+  white-space: nowrap;
+}
 .focus-header .settings-link {
   border: 1px solid var(--line);
   border-radius: 50%;

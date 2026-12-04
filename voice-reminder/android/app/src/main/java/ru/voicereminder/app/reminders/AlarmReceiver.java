@@ -20,7 +20,17 @@ public class AlarmReceiver extends BroadcastReceiver {
   }
   if(action.equals(AlarmScheduler.ACK)){ack(c,db,id,"notification");return;}if(action.equals(AlarmScheduler.SNOOZE)){snooze(c,db,id,5);return;}
   JSONObject event;
-  if(action.equals(AlarmScheduler.FIRE)){JSONObject r=db.rule(id);if(r==null||!r.optBoolean("enabled",true))return;long scheduled=r.optLong("nextTriggerAt",0);if(scheduled<=0||scheduled>System.currentTimeMillis()+1000)return;String eid=id+"@"+scheduled;event=db.event(eid);if(event==null){event=new JSONObject().put("id",eid).put("reminderId",id).put("text",r.getString("text")).put("state","ringing").put("scheduledAt",scheduled).put("attemptCount",0);event.put("nativeId",db.put("events","eid",eid,event));
+  if(action.equals(AlarmScheduler.FIRE)){
+   // Демонстрационный срок вышел — молчим.
+   //
+   // Решение владельца 04.12.2026: «Может проще сделать пока так чтобы
+   // напоминания не срабатывали?» Приложение при этом остаётся живым:
+   // распознавание речи, интерфейс и «Проверка телефона» работают, поэтому
+   // замеры на телефонах знакомых не пропадают. Проверка стоит именно здесь,
+   // перед созданием события и запуском службы озвучки, — единственная точка,
+   // через которую проходит настоящее срабатывание.
+   if(!db.demoActive()){db.diagnostic("Демоверсия: напоминание пропущено после срока");return;}
+   JSONObject r=db.rule(id);if(r==null||!r.optBoolean("enabled",true))return;long scheduled=r.optLong("nextTriggerAt",0);if(scheduled<=0||scheduled>System.currentTimeMillis()+1000)return;String eid=id+"@"+scheduled;event=db.event(eid);if(event==null){event=new JSONObject().put("id",eid).put("reminderId",id).put("text",r.getString("text")).put("state","ringing").put("scheduledAt",scheduled).put("attemptCount",0);event.put("nativeId",db.put("events","eid",eid,event));
     // Место в дне занято с момента, когда напоминание прозвучало. Отметка
     // переживёт удаление напоминания — в этом весь смысл бесплатного предела.
     db.markFired(eid,scheduled);

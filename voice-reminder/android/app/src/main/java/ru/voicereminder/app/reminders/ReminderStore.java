@@ -17,7 +17,42 @@ public final class ReminderStore extends SQLiteOpenHelper {
  public synchronized JSONArray all(String table){JSONArray result=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT num,payload FROM "+table+" ORDER BY num",null)){while(c.moveToNext()){try{JSONObject j=new JSONObject(c.getString(1));j.put("nativeId",c.getInt(0));result.put(j);}catch(Exception ignored){}}}return result;}
  public synchronized int put(String table,String key,String id,JSONObject value)throws JSONException {ContentValues c=new ContentValues();c.put(key,id);c.put("payload",value.toString());int updated=getWritableDatabase().update(table,c,key+"=?",new String[]{id});if(updated==0)getWritableDatabase().insertOrThrow(table,null,c);return get(table,key,id).getInt("nativeId");}
  public synchronized JSONObject quota(){JSONObject q=meta("quota");try{String tz=q.optString("timezone",ZoneId.systemDefault().getId()),month=YearMonth.now(ZoneId.of(tz)).toString();if(!q.optString("month").equals(month)){q.put("month",month);q.put("used",0);}q.put("timezone",tz);meta("quota",q);}catch(Exception ignored){}return q;}
- public synchronized JSONObject access(){JSONObject a=meta("access");try{long start=a.optLong("trialStartedAt",0);if(start<=0){start=System.currentTimeMillis();a.put("trialStartedAt",start);}long end=Instant.ofEpochMilli(start).atZone(ZoneOffset.UTC).plusMonths(1).toInstant().toEpochMilli();a.put("trialEndsAt",end);meta("access",a);}catch(Exception e){diagnostic("Ошибка пробного периода: "+e.getMessage());}return a;}
+ /**
+  * Срок демонстрационной версии: трое суток с первого запуска.
+  *
+  * Раньше здесь стоял календарный месяц (`plusMonths(1)`). Владелец
+  * 04.12.2026 попросил сократить срок и вместо полного отключения оставить
+  * приложению жизнь, но без срабатываний. Срок считается в часах, ровно как
+  * в JavaScript (`DEMO_MS` в `src/domain/access.js`) — иначе интерфейс и
+  * движок разошлись бы на границе месяца и в разных часовых поясах.
+  */
+ public static final long DEMO_MS=3L*86400000L;
+ /**
+  * Номер демо-схемы. Должен совпадать с DEMO_VERSION в
+  * `src/domain/access.js`, иначе интерфейс и движок разойдутся в том,
+  * когда приложение должно замолчать.
+  */
+ public static final int DEMO_VERSION=1;
+ /** Конец срока по началу: чистый расчёт, его проверяет JVM-тест. */
+ public static long demoEndsAt(long start){return start+DEMO_MS;}
+ /**
+  * Идёт ли демонстрационный срок.
+  *
+  * Запись о начале ещё не создана (start<=0) — считаем, что срок идёт: иначе
+  * на самой первой секунде после установки напоминание молчало бы.
+  * Срок считается строго по часам и только вперёд: перевод даты на телефоне
+  * назад срок не возвращает, потому что начало уже записано в базе.
+  */
+ public static boolean demoActiveAt(long start,long now){return start<=0||demoEndsAt(start)>now;}
+ public synchronized JSONObject access(){JSONObject a=meta("access");try{
+  // Схема сменилась — срок начинается заново и ровно один раз: номер
+  // записывается в базу, и повторный запуск его уже не меняет.
+  if(a.optInt("demoVersion",0)!=DEMO_VERSION){a.put("trialStartedAt",System.currentTimeMillis());a.put("demoVersion",DEMO_VERSION);}
+  long start=a.optLong("trialStartedAt",0);if(start<=0){start=System.currentTimeMillis();a.put("trialStartedAt",start);}
+  a.put("trialEndsAt",demoEndsAt(start));meta("access",a);
+ }catch(Exception e){diagnostic("Ошибка пробного периода: "+e.getMessage());}return a;}
+ /** Идёт ли демонстрационный срок сейчас. Единственное место, где это решается. */
+ public synchronized boolean demoActive(){return demoActiveAt(access().optLong("trialStartedAt",0),System.currentTimeMillis());}
  public synchronized JSONObject state(){JSONObject result=new JSONObject();try{result.put("reminders",all("rules"));result.put("events",all("events"));result.put("fired",fired());result.put("settings",meta("settings"));result.put("quota",quota());result.put("access",access());result.put("errors",meta("diagnostic"));JSONObject recovery=meta("restoreStatus");JSONObject boot=meta("bootSignal");int currentBoot=bootCount();recovery.put("bootConfirmed",currentBoot>=0&&boot.optInt("bootCount",-2)==currentBoot).put("bootReceivedAt",boot.optLong("receivedAt",0)).put("currentBootCount",currentBoot).put("appVersion",ru.voicereminder.app.BuildConfig.VERSION_NAME);recovery.put("bootRestore",meta("bootRestoreStatus"));result.put("recovery",recovery);}catch(Exception ignored){}return result;}
  /**
   * Дни, в которые напоминание уже прозвучало: { "2026-11-26": ["id@время", …] }.

@@ -10,7 +10,13 @@ import {
   defaultSchedule,
   validateSchedule,
 } from "../src/domain/calendar.js";
-import { trialAccess, accessActive, addMonth } from "../src/domain/access.js";
+import {
+  trialAccess,
+  accessActive,
+  addMonth,
+  demoActive,
+  DEMO_MS,
+} from "../src/domain/access.js";
 const now = new Date("2026-10-07T06:00:00Z");
 const base = {
   ...defaultSchedule(now),
@@ -133,6 +139,38 @@ test("trial is initialized once and ends at exact boundary", () => {
   );
   assert.equal(accessActive(a, a.trialEndsAt - 1), true);
   assert.equal(accessActive(a, a.trialEndsAt), false);
+});
+// Демо-срок сокращён до трёх суток (владелец, 04.12.2026). Проверяем именно
+// длительность, а не «примерно»: от неё зависит, сработает ли напоминание у
+// знакомого, и та же цифра стоит в нативном движке (ReminderStore.DEMO_MS).
+test("demo period is exactly three days", () => {
+  assert.equal(DEMO_MS, 3 * 86400000);
+  const a = trialAccess(null, now.getTime());
+  assert.equal(a.trialEndsAt - a.trialStartedAt, DEMO_MS);
+});
+test("demo ends at the boundary and does not restart on a later day", () => {
+  const a = trialAccess(null, now.getTime());
+  assert.equal(demoActive(a, a.trialEndsAt - 1), true);
+  assert.equal(demoActive(a, a.trialEndsAt), false);
+  // Тот же доступ, прочитанный через неделю, срока не возвращает: начало
+  // уже записано на телефоне.
+  const later = trialAccess(a, now.getTime() + 7 * 86400000);
+  assert.equal(later.trialStartedAt, a.trialStartedAt);
+  assert.equal(demoActive(later, now.getTime() + 7 * 86400000), false);
+});
+// Смена демо-схемы даёт телефону новый срок один раз.
+//
+// Зачем: у знакомых приложение могло стоять и раньше, и в базе лежит старое
+// начало месячного срока. Без этой отметки новая сборка на таком телефоне
+// сразу показывала бы «срок истёк», и человек решил бы, что она сломана.
+test("a new demo scheme gives one fresh period on an old installation", () => {
+  const old = { trialStartedAt: now.getTime() - 40 * 86400000 };
+  const renewed = trialAccess(old, now.getTime());
+  assert.equal(renewed.trialStartedAt, now.getTime());
+  assert.equal(renewed.demoVersion, 1);
+  // Второй запуск той же схемы срок не продлевает.
+  const again = trialAccess(renewed, now.getTime() + 3600000);
+  assert.equal(again.trialStartedAt, now.getTime());
 });
 test("spoken hours do not leak into action", () =>
   assert.equal(

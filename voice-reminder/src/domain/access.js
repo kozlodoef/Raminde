@@ -1,3 +1,25 @@
+// Демо-версия для знакомых: три полных суток с первого запуска на телефоне.
+//
+// Раньше срок был календарный месяц. Владелец 04.12.2026 попросил сократить
+// его и заодно смягчить последствие: «Может проще сделать пока так чтобы
+// напоминания не срабатывали?» — то есть после срока приложение остаётся
+// живым, но перестаёт напоминать. Срок считается ровно в часах, а не «до
+// конца третьего дня»: так он одинаков и в приложении, и в нативном движке,
+// и не зависит от часового пояса.
+export const DEMO_DAYS = 3;
+export const DEMO_MS = DEMO_DAYS * 86400000;
+/**
+ * Номер демо-схемы. Меняется, когда срока касаются по-настоящему: другой
+ * срок или другой способ отсчёта.
+ *
+ * Зачем номер, а не только дата начала: у знакомых приложение могло стоять
+ * и раньше, и в базе лежит начало старого месячного срока. Без отметки новая
+ * сборка на таком телефоне сразу считалась бы просроченной, и человек решил
+ * бы, что она сломана. Смена номера даёт телефону один новый срок — и ровно
+ * один: дальше номер совпадает, и срок не продлевается.
+ */
+export const DEMO_VERSION = 1;
+
 // A calendar month from first activation, never reset at the start of a month.
 export function addMonth(timestamp) {
   const d = new Date(timestamp),
@@ -15,10 +37,34 @@ export function addMonth(timestamp) {
   return d.getTime();
 }
 export function trialAccess(existing, now = Date.now()) {
+  // Схема сменилась — срок начинается заново и один раз. Подробности в
+  // комментарии к DEMO_VERSION.
+  if (existing?.demoVersion !== DEMO_VERSION) {
+    return {
+      ...existing,
+      trialStartedAt: now,
+      trialEndsAt: now + DEMO_MS,
+      demoVersion: DEMO_VERSION,
+    };
+  }
   const start = Number.isFinite(existing?.trialStartedAt)
     ? existing.trialStartedAt
     : now;
-  return { ...existing, trialStartedAt: start, trialEndsAt: addMonth(start) };
+  return {
+    ...existing,
+    trialStartedAt: start,
+    trialEndsAt: start + DEMO_MS,
+    demoVersion: DEMO_VERSION,
+  };
+}
+/**
+ * Идёт ли демонстрационный срок.
+ *
+ * Отдельная функция, а не прямое сравнение в интерфейсе: тот же ответ нужен
+ * нативному движку, чтобы решить, срабатывать напоминанию или промолчать.
+ */
+export function demoActive(access, now = Date.now()) {
+  return (access?.trialEndsAt || 0) > now;
 }
 /**
  * Идёт ли оплаченный период.
