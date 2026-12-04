@@ -1529,6 +1529,16 @@ SHA256 `F5F3F45FA7825BE700F3951C20BACFBF2534E23942EAFEA2F4CB442AB3B393D4`.
 - **APK для раздачи.** `C:\Users\Z0Z\Documents\DEEPSEEK\Raminde-demoversiya-ryadom.apk`,
   arm64-v8a, 106,51 МБ,
   SHA256 `FBC507C237F59427524236D8ED556D670756C8B70567B2AFDC5DE5095A2C1EB9`.
-- **Не проверено.** Установка и запуск на телефоне: телефон был отключён от USB
-  (`adb: no devices/emulators found`). Не подтверждено глазами, что рядом
-  появились две иконки и что демо-метка видна на экране.
+- **Установлено на телефон (04.12.2026).** Владелец подключил USB; `adb install -r`
+  вернул `Success`. Список пакетов: `ru.voicereminder.app` И `ru.voicereminder.app.demo`
+  — оба на месте, данные раздельные (`/data/user/0/ru.voicereminder.app` и
+  `/data/user/0/ru.voicereminder.app.demo`).
+- **Проверено на живом телефоне.** `cmd package query-activities` показывает две
+  отдельные записи с разными ярлыками: `ru.voicereminder.app` (ресурс `0x7f0d002e`)
+  и `ru.voicereminder.app.demo` (`nonLocalizedLabel=Напомни (демо)`). Демо
+  запускается (`mCurrentFocus=...app.demo/ru.voicereminder.app.MainActivity`),
+  в нём есть метка «Демоверсия». Основная версия запускается отдельно и
+  сохранила свои напоминания: в её `localStorage['raminde.v2']` по-прежнему
+  3 записи, метки «Демоверсия» в основной нет.
+- **Не проверено.** Поведение после третьих суток на живом телефоне — вшитый
+  срок демо исчерпан у владельца ранее; смотреть только вручную.
