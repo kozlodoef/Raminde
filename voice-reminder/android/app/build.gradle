@@ -12,13 +12,25 @@ if (keystorePropsFile.exists()) {
     keystorePropsFile.withInputStream { keystoreProps.load(it) }
 }
 
+// Демонстрационная сборка «рядом с основной».
+//
+// Владелец 04.12.2026: «поставь рядом с основной версией на телефон». Чтобы
+// демоверсия встала ВТОРЫМ приложением, а не заменила основную, у неё должно
+// быть своё имя пакета — Android считает отдельным приложением именно его.
+// Собирается тем же `assembleDebug` с ключом `-PdemoApp`; без ключа сборка
+// остаётся ровно такой, как была, поэтому сборщик и CI не меняются.
+//
+// Данные у двух приложений раздельные ($applicationId задаёт и папку данных),
+// так что демо не видит и не портит напоминания основной версии.
+def demoApp = project.hasProperty('demoApp')
+
 android {
     namespace = "ru.voicereminder.app"
     compileSdk = rootProject.ext.compileSdkVersion
     compileOptions { coreLibraryDesugaringEnabled true }
     buildFeatures { buildConfig true }
     defaultConfig {
-        applicationId "ru.voicereminder.app"
+        applicationId demoApp ? "ru.voicereminder.app.demo" : "ru.voicereminder.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 25
@@ -26,6 +38,10 @@ android {
         // а не версия для магазина. Ру-store показывает её в карточке
         // обновления, и посторонний суффикс там выглядит как недоделка.
         versionName "1.8.0"
+        // Подпись под иконкой. У демо-сборки она другая, чтобы два приложения
+        // на одном экране не путались: «Напомни (демо)» и «Напомни».
+        // Обычная сборка получает прежний текст, поэтому её вид не меняется.
+        manifestPlaceholders = [appLabel: demoApp ? "Напомни (демо)" : "Напомни"]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // sherpa-onnx поставляет готовые библиотеки под все основные ABI,
