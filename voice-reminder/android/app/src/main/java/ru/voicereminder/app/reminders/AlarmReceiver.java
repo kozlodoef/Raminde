@@ -29,6 +29,9 @@ public class AlarmReceiver extends BroadcastReceiver {
    // замеры на телефонах знакомых не пропадают. Проверка стоит именно здесь,
    // перед созданием события и запуском службы озвучки, — единственная точка,
    // через которую проходит настоящее срабатывание.
+   // Срок раздачи для знакомых. Решение принимает движок: в обычной сборке
+   // срока нет вовсе (`ReminderStore.DEMO_BUILD`), поэтому проверка остаётся
+   // здесь, но для обычной версии всегда пропускает напоминание вперёд.
    if(!db.demoActive()){db.diagnostic("Демоверсия: напоминание пропущено после срока");return;}
    JSONObject r=db.rule(id);if(r==null||!r.optBoolean("enabled",true))return;long scheduled=r.optLong("nextTriggerAt",0);if(scheduled<=0||scheduled>System.currentTimeMillis()+1000)return;String eid=id+"@"+scheduled;event=db.event(eid);if(event==null){event=new JSONObject().put("id",eid).put("reminderId",id).put("text",r.getString("text")).put("state","ringing").put("scheduledAt",scheduled).put("attemptCount",0);event.put("nativeId",db.put("events","eid",eid,event));
     // Место в дне занято с момента, когда напоминание прозвучало. Отметка

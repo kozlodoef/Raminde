@@ -62,9 +62,22 @@ export function trialAccess(existing, now = Date.now()) {
  *
  * Отдельная функция, а не прямое сравнение в интерфейсе: тот же ответ нужен
  * нативному движку, чтобы решить, срабатывать напоминанию или промолчать.
+ * Срок действует только в демо-сборке; в обычной движок помечает доступ
+ * признаком `noExpiry` — см. `termUnlimited`.
  */
 export function demoActive(access, now = Date.now()) {
   return (access?.trialEndsAt || 0) > now;
+}
+/**
+ * У версии нет срока вовсе.
+ *
+ * Признак ставит нативный движок (`ReminderStore.access`), и только в обычной
+ * сборке. Так интерфейсу не нужно угадывать, какая это сборка: срок в трое
+ * суток — ограничение раздачи для знакомых, и в обычной версии его нет
+ * (владелец, 05.12.2026: «убрать срок из обычной сборки»).
+ */
+export function termUnlimited(access) {
+  return !!access?.noExpiry;
 }
 /**
  * Идёт ли оплаченный период.
@@ -74,6 +87,7 @@ export function demoActive(access, now = Date.now()) {
  * всегда, а подписка снимает дневной предел в три напоминания.
  */
 export function accessActive(access, now = Date.now()) {
+  if (termUnlimited(access)) return true;
   return (access?.trialEndsAt || 0) > now || (access?.paidUntil || 0) > now;
 }
 /**

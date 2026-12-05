@@ -26,4 +26,23 @@ public class DemoPeriodTest {
   * должно сработать, а не промолчать из-за пустого поля в базе.
   */
  @Test public void activeWhenStartNotRecordedYet(){assertTrue(ReminderStore.demoActiveAt(0,1_000_000L));}
+ /**
+  * Обычная сборка: срока нет вовсе.
+  *
+  * Владелец 05.12.2026: «убрать срок из обычной сборки». До этой правки срок
+  * лежал в общем коде и молча доставался обеим сборкам. Проверяем обе стороны:
+  * без признака сборки напоминание молчит и после срока, с признаком — звенит
+  * даже через тридцать суток.
+  */
+ @Test public void demoBuildKeepsSilencingAfterThePeriod(){
+  long start=1_000_000L;
+  assertFalse(ReminderStore.demoActiveFor(true,start,start+30L*DAY));
+ }
+ @Test public void regularBuildIsNeverSilencedByThePeriod(){
+  long start=1_000_000L;
+  assertTrue(ReminderStore.demoActiveFor(false,start,start+3L*DAY));
+  assertTrue(ReminderStore.demoActiveFor(false,start,start+300L*DAY));
+  // Даже когда записи о начале нет вовсе: в обычной сборке срока нет.
+  assertTrue(ReminderStore.demoActiveFor(false,0,1_000_000L));
+ }
 }

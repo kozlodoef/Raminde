@@ -20,6 +20,12 @@ public final class ReminderStore extends SQLiteOpenHelper {
  /**
   * Срок демонстрационной версии: трое суток с первого запуска.
   *
+  * Срок — ограничение раздачи для знакомых, а не свойство приложения.
+  * Поэтому он действует только в демо-сборке: её выдаёт BuildConfig.DEMO_BUILD
+  * (см. `-PdemoApp` в `android/app/build.gradle`). Владелец 05.12.2026:
+  * «убрать срок из обычной сборки» — обе версии собираются одним кодом, и до
+  * этой правки срок молча доставался и обычной.
+  *
   * Раньше здесь стоял календарный месяц (`plusMonths(1)`). Владелец
   * 04.12.2026 попросил сократить срок и вместо полного отключения оставить
   * приложению жизнь, но без срабатываний. Срок считается в часах, ровно как
@@ -38,21 +44,44 @@ public final class ReminderStore extends SQLiteOpenHelper {
  /**
   * Идёт ли демонстрационный срок.
   *
+  * В обычной сборке срока нет вовсе: `demoActiveFor` возвращает «звенит»,
+  * не глядя на даты. Решение вынесено в чистую функцию с явным признаком
+  * сборки — иначе проверить его JVM-тестом нельзя: BuildConfig в тесте один,
+  * а нужны оба варианта.
+  *
   * Запись о начале ещё не создана (start<=0) — считаем, что срок идёт: иначе
   * на самой первой секунде после установки напоминание молчало бы.
   * Срок считается строго по часам и только вперёд: перевод даты на телефоне
   * назад срок не возвращает, потому что начало уже записано в базе.
   */
  public static boolean demoActiveAt(long start,long now){return start<=0||demoEndsAt(start)>now;}
+ /**
+  * Признак демонстрационной сборки. Проставляется ключом `-PdemoApp` при сборке
+  * (см. `buildConfigField "DEMO_BUILD"` в `android/app/build.gradle`).
+  */
+ public static final boolean DEMO_BUILD=ru.voicereminder.app.BuildConfig.DEMO_BUILD;
+ /**
+  * Молчит ли напоминание из-за срока.
+  *
+  * Единственное место, где срок превращается в решение. Обычная сборка сюда
+  * признак сборки передаёт `false` — тогда срок не учитывается совсем, и
+  * напоминания звонят всегда.
+  */
+ public static boolean demoActiveFor(boolean demoBuild,long start,long now){return !demoBuild||demoActiveAt(start,now);}
  public synchronized JSONObject access(){JSONObject a=meta("access");try{
+  // Обычная сборка: срока нет. Признак noExpiry уходит в интерфейс — по нему
+  // он и рисует «срок не ограничен» вместо остатка суток. Устаревшая дата
+  // окончания из прежней базы стирается, чтобы её не прочитал никто другой.
+  if(!DEMO_BUILD){a.put("noExpiry",true);a.remove("trialEndsAt");a.remove("demoVersion");meta("access",a);return a;}
+  a.remove("noExpiry");
   // Схема сменилась — срок начинается заново и ровно один раз: номер
   // записывается в базу, и повторный запуск его уже не меняет.
   if(a.optInt("demoVersion",0)!=DEMO_VERSION){a.put("trialStartedAt",System.currentTimeMillis());a.put("demoVersion",DEMO_VERSION);}
   long start=a.optLong("trialStartedAt",0);if(start<=0){start=System.currentTimeMillis();a.put("trialStartedAt",start);}
   a.put("trialEndsAt",demoEndsAt(start));meta("access",a);
  }catch(Exception e){diagnostic("Ошибка пробного периода: "+e.getMessage());}return a;}
- /** Идёт ли демонстрационный срок сейчас. Единственное место, где это решается. */
- public synchronized boolean demoActive(){return demoActiveAt(access().optLong("trialStartedAt",0),System.currentTimeMillis());}
+ /** Молчит ли напоминание из-за срока сейчас. Единственное место, где это решается. */
+ public synchronized boolean demoActive(){return demoActiveFor(DEMO_BUILD,access().optLong("trialStartedAt",0),System.currentTimeMillis());}
  public synchronized JSONObject state(){JSONObject result=new JSONObject();try{result.put("reminders",all("rules"));result.put("events",all("events"));result.put("fired",fired());result.put("settings",meta("settings"));result.put("quota",quota());result.put("access",access());result.put("errors",meta("diagnostic"));JSONObject recovery=meta("restoreStatus");JSONObject boot=meta("bootSignal");int currentBoot=bootCount();recovery.put("bootConfirmed",currentBoot>=0&&boot.optInt("bootCount",-2)==currentBoot).put("bootReceivedAt",boot.optLong("receivedAt",0)).put("currentBootCount",currentBoot).put("appVersion",ru.voicereminder.app.BuildConfig.VERSION_NAME);recovery.put("bootRestore",meta("bootRestoreStatus"));result.put("recovery",recovery);}catch(Exception ignored){}return result;}
  /**
   * Дни, в которые напоминание уже прозвучало: { "2026-11-26": ["id@время", …] }.

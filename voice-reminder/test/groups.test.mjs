@@ -15,6 +15,7 @@ import {
   accessActive,
   addMonth,
   demoActive,
+  termUnlimited,
   DEMO_MS,
 } from "../src/domain/access.js";
 const now = new Date("2026-10-07T06:00:00Z");
@@ -171,6 +172,25 @@ test("a new demo scheme gives one fresh period on an old installation", () => {
   // Второй запуск той же схемы срок не продлевает.
   const again = trialAccess(renewed, now.getTime() + 3600000);
   assert.equal(again.trialStartedAt, now.getTime());
+});
+// В обычной сборке срока нет вовсе: владелец 05.12.2026 попросил «убрать срок
+// из обычной сборки». Признак ставит нативный движок (ReminderStore.access).
+// Проверяем главное: с просроченной датой, но с признаком, доступ остаётся
+// открытым — иначе обычная версия на телефоне замолчала бы через трое суток.
+test("build without a term ignores an expired date", () => {
+  const stale = {
+    trialStartedAt: now.getTime() - 90 * 86400000,
+    trialEndsAt: now.getTime() - 87 * 86400000,
+    noExpiry: true,
+  };
+  assert.equal(termUnlimited(stale), true);
+  assert.equal(accessActive(stale, now.getTime()), true);
+  // Без признака просроченный срок по-прежнему закрыт: демо-сборка как была.
+  assert.equal(
+    accessActive({ ...stale, noExpiry: false }, now.getTime()),
+    false,
+  );
+  assert.equal(termUnlimited({}), false);
 });
 test("spoken hours do not leak into action", () =>
   assert.equal(
