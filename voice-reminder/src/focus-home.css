@@ -128,24 +128,28 @@
 .focus-header .brand-wordmark span {
   color: inherit;
 }
-/* Метка «Демоверсия» рядом с названием.
+/* Метка «Демоверсия» рядом с названием — предупреждение о версии.
    Стоит в потоке сразу после надписи «Напомни...», поэтому одна и та же
    вёрстка удерживает название и метку в одной строке и на телефоне, и на
-   планшете, где .focus-header растягивается на обе колонки. */
+   планшете, где .focus-header растягивается на обе колонки.
+
+   Владелец 06.12.2026: предупреждение о демоверсии должно быть на главном
+   экране, поэтому метка не серая, а заметная — рамка и фон акцентного цвета.
+   Раньше она была почти неотличима от подписи. */
 .demo-badge {
   align-self: center;
   /* Стоит вплотную к названию, а не по центру шапки: шапка разложена
      через space-between, и без этого поля метка уезжала в середину. */
   margin-right: auto;
   margin-left: 10px;
-  padding: 3px 8px;
-  border: 1px solid var(--line);
+  padding: 4px 10px;
+  border: 1px solid var(--blue);
   border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: .03em;
-  color: var(--muted);
-  background: var(--surface);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  color: var(--blue);
+  background: var(--soft);
   white-space: nowrap;
 }
 .focus-header .settings-link {
