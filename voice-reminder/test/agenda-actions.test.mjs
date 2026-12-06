@@ -214,6 +214,96 @@ test("шаг не выходит за 24:00: 20:00 + 10 часов → 24:00, н
   assert.equal(digitsToMinutes(d), 24 * 60);
 });
 
+// В-60 (жалоба владельца 06.12.2026): «при перещёлкивании десятков часов,
+// начиная с 15 до 19 часов, время перескакивает сразу на 24 часа. Нужно
+// чтобы оно переходило на 20:00». Шаг 15:00 + 10 часов выходил за предел, и
+// значение прижималось к самому пределу — получалось 24:00.
+test("В-60: с 15 до 19 «десятки часов» вверх дают 20:00, а не 24:00", () => {
+  for (const time of ["15:00", "16:00", "17:00", "18:00", "19:00"]) {
+    let d = parseTimeDigits(time);
+    d = stepTimeDigit(d, 0, 1);
+    assert.equal(formatTimeDigits(d), "20:00", `из ${time}`);
+  }
+});
+
+test("В-60: минуты при шаге на 20:00 не теряются", () => {
+  let d = parseTimeDigits("15:30");
+  d = stepTimeDigit(d, 0, 1);
+  assert.equal(formatTimeDigits(d), "20:30");
+  d = parseTimeDigits("19:45");
+  d = stepTimeDigit(d, 0, 1);
+  assert.equal(formatTimeDigits(d), "20:45");
+});
+
+test("В-60: после 20:00 стрелка вверх идёт на 24:00 и гаснет", () => {
+  let d = parseTimeDigits("20:00");
+  d = stepTimeDigit(d, 0, 1);
+  assert.equal(formatTimeDigits(d), "24:00");
+  assert.equal(canStepTimeDigit(d, 0, 1, undefined), false);
+  let e = parseTimeDigits("20:30");
+  e = stepTimeDigit(e, 0, 1);
+  assert.equal(formatTimeDigits(e), "24:00");
+});
+
+test("В-60: у повтора (предел 23:59) 20:00 → 23:59, а не рывок", () => {
+  const repeat = { min: 0, max: 1439 };
+  let d = parseTimeDigits("20:00");
+  d = stepTimeDigit(d, 0, 1, repeat);
+  assert.equal(formatTimeDigits(d), "23:59");
+  d = parseTimeDigits("19:30");
+  d = stepTimeDigit(d, 0, 1, repeat);
+  assert.equal(formatTimeDigits(d), "20:30");
+});
+
+test("В-60: вниз при полных сутках шаг остаётся честным — 15:00 → 05:00", () => {
+  // Поле занимает весь день: упираться некуда, значит и подменять шаг нечем.
+  let d = parseTimeDigits("15:00");
+  d = stepTimeDigit(d, 0, -1);
+  assert.equal(formatTimeDigits(d), "05:00");
+});
+
+test("В-60: вниз у нижней границы поля — 15:30 → 10:30", () => {
+  // Нижняя граница поля 09:00: шаг 15:30 − 10 часов дал бы 05:30, но это за
+  // пределом. Стрелка встаёт на границу десятков 10:30 — не на 05:30 и не на
+  // сам предел 09:00 (это был бы шаг в 6 часов).
+  const bounds = { min: 9 * 60, max: 24 * 60 };
+  let d = parseTimeDigits("15:30");
+  d = stepTimeDigit(d, 0, -1, bounds);
+  assert.equal(formatTimeDigits(d), "10:30");
+  // Если ниже границы десятков в поле уже нет — шаг вниз ведёт к пределу.
+  const today = { min: 15 * 60, max: 24 * 60 };
+  d = parseTimeDigits("18:00");
+  d = stepTimeDigit(d, 0, -1, today);
+  assert.equal(formatTimeDigits(d), "15:00");
+});
+
+test("В-60: сегодняшняя карточка — шаг вниз не упирается в «сейчас»", () => {
+  // Нижняя граница сегодняшнего поля — ближайшая будущая минута (В-38).
+  // Раньше шаг 23:07 вниз прижимался к этой границе, теперь встаёт на 20:07.
+  const today = { min: 18 * 60 + 27, max: 24 * 60 };
+  let d = parseTimeDigits("23:07");
+  d = stepTimeDigit(d, 0, -1, today);
+  assert.equal(formatTimeDigits(d), "20:07");
+  // Ниже границы десятков не спускаемся: там уже нижний предел поля.
+  d = parseTimeDigits("20:00");
+  d = stepTimeDigit(d, 0, -1, today);
+  assert.equal(formatTimeDigits(d), "18:27");
+});
+
+test("В-60: шаг по разряду на полные десять часов не изменился", () => {
+  for (const [from, to] of [
+    ["10:00", "20:00"],
+    ["13:00", "23:00"],
+    ["11:00", "21:00"],
+    ["12:00", "22:00"],
+    ["14:00", "24:00"],
+  ]) {
+    let d = parseTimeDigits(from);
+    d = stepTimeDigit(d, 0, 1);
+    assert.equal(formatTimeDigits(d), to, `из ${from}`);
+  }
+});
+
 test("шаг не уходит ниже нуля: 05:00 − 10 часов → 00:00", () => {
   let d = parseTimeDigits("05:00");
   d = stepTimeDigit(d, 0, -1);
