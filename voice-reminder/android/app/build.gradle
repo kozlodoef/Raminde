@@ -33,11 +33,11 @@ android {
         applicationId demoApp ? "ru.voicereminder.app.demo" : "ru.voicereminder.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 25
+        versionCode 26
         // Название версии без суффикса: «-sherpa» — это деталь реализации,
         // а не версия для магазина. Ру-store показывает её в карточке
         // обновления, и посторонний суффикс там выглядит как недоделка.
-        versionName "1.8.0"
+        versionName "1.8.1"
         // Признак демонстрационной сборки для нативного движка.
         //
         // Владелец 05.12.2026: «убрать срок из обычной сборки». Срок в трое

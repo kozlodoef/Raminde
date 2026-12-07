@@ -63,7 +63,7 @@ scheduler, все зелёные; `node --test billing-server/test.mjs` — 11 �
 
 - `applicationId ru.voicereminder.app`, `minSdk 24`, `targetSdk`/`compileSdk 36`,
   JDK 21, Node 24.
-- Текущая сборка: `versionCode 25`, `versionName 1.8.0`
+- Текущая сборка: `versionCode 26`, `versionName 1.8.1`
   (`voice-reminder/android/app/build.gradle`).
 - `appName "Remind me"`, `webDir "dist"` (`capacitor.config.json`).
 
