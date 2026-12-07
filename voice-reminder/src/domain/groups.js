@@ -89,7 +89,7 @@ const numSource =
   Object.keys(numbers).join("|") +
   ")";
 // Названия частей дня, которые люди произносят вместо часа: «напомни в
-// обед». Определение — в лексиконе, здесь только чтение.
+// полдень». Определение — в лексиконе, здесь только чтение.
 const DAYPARTS = LEX_DAYPARTS;
 const daypartSource = Object.keys(DAYPARTS).join("|");
 // Как выглядит время — берём из лексикона (CLOCK_SRC). Раньше здесь был свой
@@ -334,8 +334,8 @@ function parseTime(value, neighbours = "") {
  */
 function parseTimeInfo(value, neighbours = "") {
   const text = String(value || "").toLowerCase().replaceAll("ё", "е").trim();
-  // «обед», «полдень», «полночь» — сразу известное время. «Обед» берём
-  // только когда рядом нет другой части суток: «днём обед» — это еда.
+  // «полдень», «полночь» — сразу известное время. «Обед» временем не
+  // считается: это обычное слово, и время для него приложение спросит само.
   const direct = daypartClock(text, neighbours);
   if (direct) return { time: direct, ambiguous: false, choices: [] };
   if (DAYPARTS[text]) return null;

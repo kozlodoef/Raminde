@@ -47,7 +47,7 @@ test("бесплатная версия: «сегодня» даёт сегод�
 });
 
 test("бесплатная версия: без слова даты — тоже сегодня", () => {
-  const { draft, schedule } = run("купить хлеб в обед", FREE);
+  const { draft, schedule } = run("купить хлеб в 13:00", FREE);
   assert.deepEqual(schedule.dates, ["2026-11-24"]);
   assert.equal(draft.spokenDateWord, null);
 });
@@ -60,7 +60,7 @@ test("бесплатная версия: отмеченная дата важн�
 // --- Сообщение о том, на какую дату записали ---
 
 test("сообщение про сегодня появляется, если дату не выбирали", () => {
-  const { draft } = run("купить хлеб в обед", FREE);
+  const { draft } = run("купить хлеб в 13:00", FREE);
   assert.equal(dateNote(draft, NOW), "Напоминание записано на сегодня.");
 });
 
